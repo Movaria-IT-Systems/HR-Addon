@@ -1095,15 +1095,21 @@ def get_my_day(date):
 	return day
 
 
+# How far a phone's clock may run ahead of the server before a punch counts as "in the future".
+CLOCK_SKEW = timedelta(minutes=2)
+
+
 def _validated_log(log_type, time):
 	log_type = (log_type or "").strip().upper()
 	if log_type not in ("IN", "OUT"):
 		frappe.throw(_("Log Type must be IN or OUT."))
 
 	timestamp = get_datetime(time).replace(microsecond=0)
-	if timestamp > now_datetime().replace(microsecond=0):
+	now = now_datetime().replace(microsecond=0)
+	if timestamp > now + CLOCK_SKEW:
 		frappe.throw(_("Check-in time cannot be in the future."))
-	return log_type, timestamp
+	# A live punch carries the phone's clock, which can run a little ahead of the server.
+	return log_type, min(timestamp, now)
 
 
 def _apply_coordinates(doc, employee, latitude=None, longitude=None):

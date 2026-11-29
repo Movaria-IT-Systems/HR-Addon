@@ -101,6 +101,12 @@ class TestEmployeeAppHours(FrappeTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				_validated_log("IN", "2026-09-28 18:00:00")
 
+	def test_phone_clock_slightly_ahead_is_stored_as_now(self):
+		with patch("hr_addon.api.employee_app.now_datetime") as mock_now:
+			mock_now.return_value = frappe.utils.get_datetime("2026-09-28 12:00:00")
+			_log_type, timestamp = _validated_log("IN", "2026-09-28 12:00:40")
+		self.assertEqual(timestamp, frappe.utils.get_datetime("2026-09-28 12:00:00"))
+
 	def test_log_type_must_be_in_or_out(self):
 		with self.assertRaises(frappe.ValidationError):
 			_validated_log("BREAK", "2026-09-28 08:00:00")
