@@ -3,7 +3,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, get_time, getdate, nowtime
-from hr_addon.events.overtime_ledger import get_employee_overtime_balance, require_overtime_ledger_enabled
+from hr_addon.events.overtime_ledger import employee_overtime_balance, require_overtime_ledger_enabled
 
 
 class OvertimePayout(Document):
@@ -51,7 +51,7 @@ class OvertimePayout(Document):
 	def _update_overtime_balance_after_submit(self):
 		"""Refresh and persist overtime_balance_after_submit (after OLE is created/updated)."""
 		# Use balance from the OLE created for this voucher to avoid timing/timezone issues
-		# (get_employee_overtime_balance uses now() and can miss the new entry)
+		# (employee_overtime_balance uses now() and can miss the new entry)
 		oles = frappe.get_all(
 			"Overtime Ledger Entry",
 			filters={
@@ -66,7 +66,7 @@ class OvertimePayout(Document):
 		if oles and oles[0].balance_after is not None:
 			new_balance_hours = flt(oles[0].balance_after)
 		else:
-			balance_info = get_employee_overtime_balance(self.employee)
+			balance_info = employee_overtime_balance(self.employee)
 			new_balance_hours = balance_info.get("balance", 0.0)
 		# Duration field stores seconds; convert hours to seconds for display (e.g. 0.98 -> "0h 59m")
 		new_balance_seconds = int(round(new_balance_hours * 3600))

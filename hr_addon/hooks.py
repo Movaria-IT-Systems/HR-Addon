@@ -39,12 +39,20 @@ doc_events = {
 	},
 	"Leave Application": {
 		"validate": "hr_addon.events.leave_application.validate_leave_application",
-		"on_change": "hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
+		"on_change": [
+			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
+			"hr_addon.api.team_calendar.clear_team_today_cache",
+		],
 		"on_cancel": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
 			"hr_addon.events.leave_application.restore_overtime_on_leave_cancel",
 		],
 		"on_submit": "hr_addon.events.leave_application.reduce_overtime_on_leave_submit",
+		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
+	},
+	"Attendance Request": {
+		"on_change": "hr_addon.api.team_calendar.clear_team_today_cache",
+		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Employee Checkin": {
 		"on_update": "hr_addon.events.employee_checkin.enqueue_workday_sync",

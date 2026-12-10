@@ -306,6 +306,9 @@ def get_month_map():
 @frappe.whitelist()
 def get_unmarked_days(employee, month, exclude_holidays=0):
 	import calendar
+	from hr_addon.api.access import assert_can_see_employee
+
+	assert_can_see_employee(employee)
 	month_map = get_month_map()	
 	today = get_datetime()	
 
@@ -387,6 +390,11 @@ def get_unmarked_range(employee, from_day, to_day):
 			employee_list = [employee]
 	else:
 		employee_list = employee if isinstance(employee, list) else [employee]
+
+	from hr_addon.api.access import assert_can_see_employee
+
+	for emp in employee_list:
+		assert_can_see_employee(emp)
 	# If only one employee, use the old logic for backward compatibility
 	if len(employee_list) == 1:
 		single_employee = employee_list[0]
@@ -625,6 +633,14 @@ def get_holiday_not_workday_log(aemployee, adate, employee_default_work_hour):
 
 
 @frappe.whitelist()
+def get_employee_log_for_workday(aemployee, adate):
+    """Punches and hours of one day for the Workday form."""
+    from hr_addon.api.access import assert_can_see_employee
+
+    assert_can_see_employee(aemployee)
+    return get_actual_employee_log(aemployee, adate)
+
+
 def get_actual_employee_log(aemployee, adate, skip_workday_if_no_weekly_hours=None):
     employee_checkins = get_employee_checkin(aemployee, adate)
     employee_default_work_hour = get_employee_default_work_hour(
@@ -1109,6 +1125,9 @@ def generate_workdays_scheduled_job():
 @frappe.whitelist()
 def generate_workdays_for_past_7_days_now():
 	import time
+	from hr_addon.api.access import HR_ADMIN_ROLES
+
+	frappe.only_for(HR_ADMIN_ROLES)
 	start_time = time.time()
 	# Fetch setting value
 	hr_addon_settings = frappe.get_doc("HR Addon Settings")
@@ -1354,6 +1373,9 @@ def bulk_process_workdays_background(data,flag):
 @frappe.whitelist()
 def bulk_process_workdays(data,flag):
 	import json
+	from hr_addon.api.access import HR_ROLES
+
+	frappe.only_for(list(HR_ROLES))
 	if isinstance(data, str):
 		data = json.loads(data)
 	data = frappe._dict(data)
@@ -1873,9 +1895,10 @@ def _handle_overtime_ledger(
             update_modified=True,
         )
 
-        from hr_addon.events.overtime_ledger import update_entries_after
+        from hr_addon.events.overtime_ledger import schedule_chain_rebuild, update_entries_after
 
         update_entries_after(doc.employee, doc.log_date)
+        schedule_chain_rebuild(doc.employee, f"{getdate(doc.log_date)} 00:00:00")
 
 
 def _create_overtime_ledger_entry(doc, attendance, hour_variance, target_for_att, actual_for_att):

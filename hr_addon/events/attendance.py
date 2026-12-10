@@ -301,8 +301,14 @@ def delete_workday_and_workday_creation_log_on_attendance_cancel(doc, method=Non
 	if isinstance(doc, str):
 		doc = json.loads(doc)
 
-	workday_name = doc.get("custom_workday") if isinstance(doc, dict) else getattr(doc, "custom_workday", None)
 	attendance_name = doc.get("name") if isinstance(doc, dict) else doc.name
+	if not isinstance(attendance_name, str) or not frappe.db.exists("Attendance", attendance_name):
+		return {"error": "Attendance not found"}
+	# The Workday to delete comes from the stored Attendance, not from the client.
+	attendance = frappe.get_doc("Attendance", attendance_name)
+	if not frappe.has_permission("Attendance", "cancel", attendance):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	workday_name = attendance.get("custom_workday")
 
 	if not workday_name:
 		return {"error": "No workday found"}
