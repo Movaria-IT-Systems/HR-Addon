@@ -1090,41 +1090,13 @@ def get_my_day(date):
 			}
 		)
 	day["checkins"] = checkins
-	edit_start = self_service_start()
-	day["checkins_locked"] = bool(edit_start and log_date < edit_start)
-	day["checkin_edit_days"] = self_service_days()
-	day["suggestion"] = None if day["checkins_locked"] else _suggestion_for_day(employee, log_date, checkins)
+	day["suggestion"] = _suggestion_for_day(employee, log_date, checkins)
 	day["completely_missing"] = day.get("status") == "Missing" and not checkins
 	return day
 
 
 # How far a phone's clock may run ahead of the server before a punch counts as "in the future".
 CLOCK_SKEW = timedelta(minutes=2)
-DEFAULT_SELF_SERVICE_DAYS = 14
-
-
-def self_service_days():
-	return cint(frappe.db.get_single_value("HR Addon Settings", "checkin_self_service_days")) or (
-		DEFAULT_SELF_SERVICE_DAYS
-	)
-
-
-def self_service_start(today=None):
-	"""Earliest date whose punches the employee may still change. None for HR roles."""
-	from hr_addon.api.access import is_hr
-
-	if is_hr():
-		return None
-	return add_days(getdate(today), -self_service_days())
-
-
-def _assert_in_self_service_window(*dates):
-	start = self_service_start()
-	if start and any(getdate(day) < start for day in dates if day):
-		frappe.throw(
-			_("Check-ins older than {0} days can only be changed by HR.").format(self_service_days()),
-			frappe.PermissionError,
-		)
 
 
 def _validated_log(log_type, time):
@@ -1185,13 +1157,11 @@ def save_my_checkin(log_type, time, name=None, latitude=None, longitude=None):
 	joining_date = frappe.db.get_value("Employee", employee, "date_of_joining")
 	if joining_date and getdate(timestamp) < getdate(joining_date):
 		frappe.throw(_("Check-in time is before your joining date."))
-	_assert_in_self_service_window(timestamp)
 
 	if name:
 		doc = frappe.get_doc("Employee Checkin", name)
 		if doc.employee != employee:
 			frappe.throw(_("Not permitted"), frappe.PermissionError)
-		_assert_in_self_service_window(doc.time)
 		time_changed = get_datetime(doc.time).replace(microsecond=0) != timestamp
 		if doc.attendance and time_changed:
 			doc.db_set("attendance", None, update_modified=False)
@@ -1248,7 +1218,6 @@ def delete_my_checkin(name):
 	doc = frappe.get_doc("Employee Checkin", name)
 	if doc.employee != employee:
 		frappe.throw(_("Not permitted"), frappe.PermissionError)
-	_assert_in_self_service_window(doc.time)
 
 	log_date = getdate(doc.time)
 	setattr(frappe.flags, SYNC_FLAG, True)

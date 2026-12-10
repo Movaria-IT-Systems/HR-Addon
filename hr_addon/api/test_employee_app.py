@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_days, getdate
+from frappe.utils import getdate
 
 from hr_addon.api.employee_app import (
 	_validated_log,
@@ -15,7 +15,6 @@ from hr_addon.api.employee_app import (
 	preview_actual_hours,
 	save_my_checkin,
 	schedule_kind,
-	self_service_start,
 	suggest_missing_punch,
 	summarize_hours,
 )
@@ -384,11 +383,6 @@ class TestPreviewActualHours(FrappeTestCase):
 
 
 class TestSaveMyCheckinPermissions(FrappeTestCase):
-	def setUp(self):
-		days = patch("hr_addon.api.employee_app.self_service_days", return_value=14)
-		days.start()
-		self.addCleanup(days.stop)
-
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
@@ -396,33 +390,12 @@ class TestSaveMyCheckinPermissions(FrappeTestCase):
 	@patch("hr_addon.api.employee_app._current_employee", return_value="HR-EMP-00002")
 	def test_user_without_hr_rights_keeps_the_checkout_time(self, _employee, _sync):
 		frappe.set_user("max@movaria.de")
-		when = f"{add_days(getdate(), -1)} 16:45:00"
-		result = save_my_checkin("OUT", when)
+		result = save_my_checkin("OUT", "2026-10-02 16:45:00")
 		self.assertEqual(result["log_type"], "OUT")
-		self.assertTrue(str(result["time"]).startswith(when))
+		self.assertTrue(str(result["time"]).startswith("2026-10-02 16:45:00"))
 		stored = frappe.db.get_value(
 			"Employee Checkin", result["name"], ["employee", "log_type", "time"], as_dict=True
 		)
 		self.assertEqual(stored.employee, "HR-EMP-00002")
 		self.assertEqual(stored.log_type, "OUT")
-		self.assertTrue(str(stored.time).startswith(when))
-
-	@patch("hr_addon.events.employee_checkin.sync_workday")
-	@patch("hr_addon.api.employee_app._current_employee", return_value="HR-EMP-00002")
-	def test_employee_cannot_add_a_punch_before_the_window(self, _employee, _sync):
-		frappe.set_user("max@movaria.de")
-		with patch("hr_addon.api.access.is_hr", return_value=False):
-			with self.assertRaises(frappe.PermissionError):
-				save_my_checkin("IN", f"{add_days(getdate(), -15)} 08:00:00")
-
-
-class TestSelfServiceWindow(FrappeTestCase):
-	def test_hr_roles_are_not_limited(self):
-		with patch("hr_addon.api.access.is_hr", return_value=True):
-			self.assertIsNone(self_service_start("2026-12-10"))
-
-	def test_window_counts_back_from_today(self):
-		with patch("hr_addon.api.access.is_hr", return_value=False), patch(
-			"hr_addon.api.employee_app.self_service_days", return_value=14
-		):
-			self.assertEqual(self_service_start("2026-12-10"), getdate("2026-11-26"))
+		self.assertTrue(str(stored.time).startswith("2026-10-02 16:45:00"))

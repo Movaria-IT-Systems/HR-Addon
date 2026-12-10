@@ -33,7 +33,6 @@
   "notification_x_days_before",
   "enable_work_anniversaries_notification_for_leave_approvers",
   "checkins_tab",
-  "checkin_self_service_days",
   "datafox_section",
   "datafox_secret",
   "datafox_allowed_ips",
@@ -268,14 +267,6 @@
    "fieldname": "checkins_tab",
    "fieldtype": "Tab Break",
    "label": "Check-ins"
-  },
-  {
-   "default": "14",
-   "description": "How many days back an employee may add, correct or delete their own check-ins in the HR app. HR Manager, HR User and System Manager are not limited. 0 uses the default of 14 days.",
-   "fieldname": "checkin_self_service_days",
-   "fieldtype": "Int",
-   "label": "Self-service Check-in Correction Window (Days)",
-   "non_negative": 1
   },
   {
    "description": "The Datafox RFID terminal sends punches to /api/method/hr_addon.datafox.api.handle_rfid_scan. Each request must carry the secret below as the URL parameter token or the header X-Datafox-Token. Without a secret every punch from the terminal is refused.",
