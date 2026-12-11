@@ -120,9 +120,12 @@ def clear_employee_working_hours(employee):
 
 @frappe.whitelist()
 def get_latest_submitted_weekly_working_hours_for_employee(employee):
+	from hr_addon.api.access import assert_can_see_employee
+
 	if not employee:
 		return {"weekly_working_hours_entry": None, "total_work_hours": 0}
 
+	assert_can_see_employee(employee)
 	latest_entry = _get_latest_submitted_weekly_working_hours(employee)
 
 	return {
@@ -133,6 +136,9 @@ def get_latest_submitted_weekly_working_hours_for_employee(employee):
 
 @frappe.whitelist()
 def set_from_to_dates():
+	from hr_addon.api.access import HR_ADMIN_ROLES
+
+	frappe.only_for(HR_ADMIN_ROLES)
     # Ensure fiscal year data is present
 	FiscalYear = frappe.qb.DocType('Fiscal Year')
 	fiscal_year = (

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from frappe.utils import add_days, flt, get_time, getdate
 
-from hr_addon.events.overtime_ledger import get_employee_overtime_balance, is_overtime_ledger_enabled
+from hr_addon.events.overtime_ledger import employee_overtime_balance, is_overtime_ledger_enabled
 from hr_addon.hr_addon.doctype.overtime_ledger_entry.overtime_ledger_entry import make_ole_entry
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
 
@@ -29,7 +29,7 @@ def validate_leave_application(doc, method=None):
 	if not is_deducted:
 		return
 
-	balance_info = get_employee_overtime_balance(doc.employee)
+	balance_info = employee_overtime_balance(doc.employee)
 	current_balance = flt(balance_info.get("balance"))
 
 	employee_default_work_hour = get_employee_default_work_hour(
