@@ -249,7 +249,7 @@ def preview_leave_days(leave_type, from_date, to_date=None, half_day=0, half_day
 	return {"days": flt(days)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, half_day_date=None, note=None, name=None):
 	employee = _current_employee()
 	doctype = _doctype(kind)
@@ -286,7 +286,7 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	return request_payload(doc)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def delete_my_request(kind, name):
 	"""Withdraw a request that is still waiting for approval.
 

@@ -1143,7 +1143,7 @@ def _fill_coordinates(doc, employee):
 	doc.longitude = last.longitude
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_my_checkin(log_type, time, name=None, latitude=None, longitude=None):
 	"""Create or correct the current employee's check-in, then rebuild that Workday.
 
@@ -1202,7 +1202,7 @@ def save_my_checkin(log_type, time, name=None, latitude=None, longitude=None):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def delete_my_checkin(name):
 	"""Remove one of the current employee's punches and rebuild that workday.
 

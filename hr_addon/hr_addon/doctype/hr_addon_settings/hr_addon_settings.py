@@ -427,7 +427,7 @@ def create_file(file_path, file_content):
         frappe.log_error(title="HR Addon: leave calendar export", message=frappe.get_traceback())
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def repost_all_overtime_ledger_entries(employees=None):
 	"""Recalculate overtime balances after the frozen date for all or selected employees."""
 	import json
