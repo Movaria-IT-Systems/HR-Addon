@@ -172,7 +172,7 @@ class OvertimeLedgerEntry(Document):
 	
 	def repost_future_entries(self):
 		"""Trigger recalculation for all entries after this one. Respects Overtime Hours Frozen Upto (repost only after that date)."""
-		from hr_addon.events.overtime_ledger import update_entries_after
+		from hr_addon.events.overtime_ledger import rebuild_overtime_chain
 		from frappe.utils import add_days, getdate
 
 		if not self.posting_datetime:
@@ -190,7 +190,7 @@ class OvertimeLedgerEntry(Document):
 				effective_time = "00:00:00"
 
 		frappe.enqueue(
-			update_entries_after,
+			rebuild_overtime_chain,
 			employee=self.employee,
 			posting_date=effective_date,
 			posting_time=effective_time,

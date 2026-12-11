@@ -18,19 +18,33 @@ class HRAddonSettings(Document):
 	def before_save(self):
 		# remove the old ics file
 		old_doc = self.get_doc_before_save()
-		if old_doc:
-			old_file_name = old_doc.name_of_calendar_export_ics_file
-			if old_file_name != self.name_of_calendar_export_ics_file:
-				os.remove("{}/public/files/{}.ics".format(frappe.utils.get_site_path(), old_file_name))
+		if old_doc and (
+			old_doc.name_of_calendar_export_ics_file != self.name_of_calendar_export_ics_file
+			or old_doc.ics_folder_path != self.ics_folder_path
+		):
+			old_path = ics_file_path(old_doc.name_of_calendar_export_ics_file, old_doc.ics_folder_path)
+			if old_path and os.path.exists(old_path):
+				os.remove(old_path)
 
-		# remove also the Urlaubskalender.ics, if exist
-		if os.path.exists("{}/public/files/Urlaubskalender.ics".format(frappe.utils.get_site_path())):
-			os.remove("{}/public/files/Urlaubskalender.ics".format(frappe.utils.get_site_path()))
-	
+		remove_public_ics_files(self.name_of_calendar_export_ics_file)
+		if old_doc:
+			remove_public_ics_files(old_doc.name_of_calendar_export_ics_file)
+
 	def validate(self):
 		self.set_default_minimum_break_rules()
 		self.create_background_job_if_not_exists()
 		self.validate_minimum_break_rules()
+		self.validate_ics_export()
+
+	def validate_ics_export(self):
+		if self.ics_folder_path and is_public_path(self.ics_folder_path):
+			frappe.throw(
+				_("The ICS folder must not be inside a public folder: everyone could download the leave calendar.")
+			)
+		if self.name_of_calendar_export_ics_file and not ics_file_name(self.name_of_calendar_export_ics_file):
+			frappe.throw(
+				_("The ICS file name must be a plain file name without a path, for example Urlaubskalender.")
+			)
 
 	def set_default_minimum_break_rules(self):
 		"""Seed default break-rule rows when table is empty."""
@@ -94,16 +108,60 @@ class HRAddonSettings(Document):
 	def create_background_job_if_not_exists(self):
 		create_background_job_for_workday_generation(self)
 
+def ics_file_name(name):
+	"""`<name>.ics`, or None when the name is empty, hidden or contains a path."""
+	name = (name or "").strip()
+	if name.lower().endswith(".ics"):
+		name = name[:-4]
+	if not name or name.startswith(".") or os.path.basename(name) != name or "\\" in name:
+		return None
+	return f"{name}.ics"
+
+
+def is_public_path(path):
+	"""True for a folder the web server hands out: sites/<site>/public or sites/assets."""
+	sites = os.path.realpath(frappe.utils.get_bench_path() + "/sites")
+	target = os.path.realpath(os.path.join(sites, path))
+	if os.path.commonpath([sites, target]) != sites:
+		return False
+	parts = os.path.relpath(target, sites).split(os.sep)
+	return parts[0] == "assets" or (len(parts) > 1 and parts[1] == "public")
+
+
+def ics_file_path(name=None, folder=None, settings=None):
+	"""Where the leave calendar is written. None means the export is off or refused."""
+	if settings:
+		name, folder = settings.name_of_calendar_export_ics_file, settings.ics_folder_path
+	file_name = ics_file_name(name)
+	if not file_name:
+		return None
+	folder = (folder or "").strip() or frappe.get_site_path("private", "files")
+	if is_public_path(folder):
+		frappe.logger("hr_addon").warning(
+			f"Leave calendar not written: ICS folder {folder} is inside a public folder."
+		)
+		return None
+	return os.path.join(folder, file_name)
+
+
+def remove_public_ics_files(name=None):
+	"""Delete leave calendars an older version left in the site's public files."""
+	public_files = frappe.get_site_path("public", "files")
+	for file_name in {".ics", "Urlaubskalender.ics", ics_file_name(name)}:
+		path = os.path.join(public_files, file_name) if file_name else None
+		if path and os.path.isfile(path):
+			os.remove(path)
+
+
 @frappe.whitelist()
 def download_ics_file():
-	settings = frappe.get_doc("HR Addon Settings")
+	from hr_addon.api.access import HR_ADMIN_ROLES
 
-	file_name = ""
-	if settings.ics_folder_path:
-		file_name = os.path.join(settings.ics_folder_path, settings.name_of_calendar_export_ics_file + ".ics")
-	else:
-		file_name = "{}/public/files/{}.ics".format(frappe.utils.get_site_path(), settings.name_of_calendar_export_ics_file)
-	
+	frappe.only_for(HR_ADMIN_ROLES)
+	file_name = ics_file_path(settings=frappe.get_single("HR Addon Settings"))
+	if not file_name:
+		frappe.throw(_("Set a file name for the calendar export first."))
+
 	if os.path.exists(file_name):
 		with open(file_name, 'r') as file:
 			file_content = file.read()
@@ -311,10 +369,6 @@ def generate_leave_ical_file(leave_applications):
         end_date = leave_application.get('to_date')
         end_date += frappe.utils.datetime.timedelta(days=1)
         employee_name = leave_application.get('employee_name')
-        leave_type = leave_application.get('leave_type')
-        description = leave_application.get('description')
-        if not description:
-            description = ""
 
         uid = leave_application.name
         if uid.count("-") == 4 and uid.find("CANCELLED") < 0:
@@ -325,8 +379,8 @@ def generate_leave_ical_file(leave_applications):
         summary = ""
         if leave_application.get("cancelled"):
             summary = "CANCELLED - "
-        event.add('summary', f'{summary}{employee_name} - {leave_type}')
-        event.add('description', description)
+        # The calendar is shared outside HR: leave type and note can reveal an illness.
+        event.add('summary', f'{summary}{employee_name} - Absent')
         event.add("uid", uid)
 
         cal.add_component(event)
@@ -341,9 +395,13 @@ def export_calendar(doc, method=None):
     This function is triggered when a Leave Application is created/changed/updated.
     """
     if doc.status == "Approved" or doc.status == "Cancelled":
-        leave_applications = frappe.db.get_list("Leave Application", 
+        file_path = ics_file_path(settings=frappe.get_cached_doc("HR Addon Settings"))
+        if not file_path:
+            return
+
+        leave_applications = frappe.get_all("Leave Application",
                         filters=[["status", "in", ["Approved", "Cancelled"]]],
-                        fields=["name", "status", "from_date", "to_date", "employee_name", "leave_type", "description", "amended_from"])
+                        fields=["name", "status", "from_date", "to_date", "employee_name", "amended_from"])
 
         index = 0
         for la in leave_applications:
@@ -356,23 +414,17 @@ def export_calendar(doc, method=None):
             index = index + 1
 
         ical_data = generate_leave_ical_file(leave_applications)
-
-        # Save the iCalendar data as a File document
-        file_name = frappe.db.get_single_value("HR Addon Settings", "name_of_calendar_export_ics_file")
-        file_name = "{}.ics".format(file_name)  # Set the desired filename here
-        create_file(file_name, ical_data, doc.name)
+        create_file(file_path, ical_data)
 
 
-def create_file(file_name, file_content, doc_name):
-    """
-    Creates a file in user defined folder
-    """
-    folder_path = frappe.db.get_single_value("HR Addon Settings", "ics_folder_path")
-    if not folder_path:
-        folder_path = "{}/public/files/".format(frappe.utils.get_site_path())
-    file_path = os.path.join(folder_path, file_name)
-    with open(file_path, 'wb') as ical_file:
-        ical_file.write(file_content)
+def create_file(file_path, file_content):
+    """Write the calendar to the path from ics_file_path."""
+    try:
+        with open(file_path, 'wb') as ical_file:
+            ical_file.write(file_content)
+    except OSError:
+        # A missing or read-only folder must not block approving the leave.
+        frappe.log_error(title="HR Addon: leave calendar export", message=frappe.get_traceback())
 
 
 @frappe.whitelist()
@@ -380,8 +432,10 @@ def repost_all_overtime_ledger_entries(employees=None):
 	"""Recalculate overtime balances after the frozen date for all or selected employees."""
 	import json
 
-	from hr_addon.events.overtime_ledger import is_overtime_ledger_enabled, update_entries_after
+	from hr_addon.api.access import HR_ADMIN_ROLES
+	from hr_addon.events.overtime_ledger import is_overtime_ledger_enabled, rebuild_overtime_chain
 
+	frappe.only_for(HR_ADMIN_ROLES)
 	if not is_overtime_ledger_enabled():
 		return _("Overtime Ledger feature is disabled in HR Addon Settings.")
 
@@ -422,7 +476,7 @@ def repost_all_overtime_ledger_entries(employees=None):
 	for i, emp_data in enumerate(employees_with_oles):
 		employee = emp_data.get("employee")
 		if employee:
-			update_entries_after(employee, from_date, "00:00:00")
+			rebuild_overtime_chain(employee, from_date, "00:00:00")
 			frappe.publish_realtime(
 				"progress",
 				dict(
