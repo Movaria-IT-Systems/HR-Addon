@@ -82,9 +82,6 @@ frappe.ui.form.on('HR Addon Settings', {
 	after_save: function(frm){
 		frm.doc.__repost_oles_after_save = 0;
 		frm.doc.__prev_overtime_frozen = frm.doc.overtime_frozen;
-		if (frm.doc.name_of_calendar_export_ics_file && frm.doc.name_of_calendar_export_ics_file.length < 24){
-			frappe.msgprint("The filename is less than 24 characters. Please, consider to have a longer filename or leave it empty to get a random filename.")
-		}
 	},
 
 	download_ics_file: function(frm){

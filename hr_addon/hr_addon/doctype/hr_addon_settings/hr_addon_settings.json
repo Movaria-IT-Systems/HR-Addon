@@ -18,6 +18,7 @@
   "enabled",
   "skip_workday_if_no_weekly_hours",
   "allow_workdays_on_holidays",
+  "update_workday_on_employee_checkin",
   "column_break_jozi",
   "workday_break_calculation_mechanism",
   "swap_hours_worked_and_actual_working_hours",
@@ -31,6 +32,12 @@
   "anniversary_notification_email_recipient_role",
   "notification_x_days_before",
   "enable_work_anniversaries_notification_for_leave_approvers",
+  "checkins_tab",
+  "datafox_section",
+  "datafox_secret",
+  "datafox_allowed_ips",
+  "column_break_datafox",
+  "datafox_max_clock_skew_minutes",
   "break_rules_tab",
   "minimum_break_rule",
   "overtime_ledger_tab",
@@ -46,13 +53,13 @@
    "label": "General"
   },
   {
-   "description": "Just the filename without the extension .ics. <br>\nNormally the public file Urlaubskalender.ics is created in the following location: Your domain/files/Urlaubskalender.ics\nIf you adjust the name and path in this field, the old file will be deleted the next time the calendar file is overwritten.\nThe file will be regenerated every time an approved \"Leave Application\" is saved.",
+   "description": "Just the filename without the extension .ics, for example Urlaubskalender. Leave empty to switch the calendar export off.<br>\nThe file is regenerated every time an approved \"Leave Application\" is saved. It lists each approved leave as \"Employee name - Absent\", without leave type or note.",
    "fieldname": "name_of_calendar_export_ics_file",
    "fieldtype": "Data",
    "label": "Name of calendar export ICS file"
   },
   {
-   "description": "Absolute Path of the folder in which the ICS file will be saved, for example: /home/xxxxxxxxxx/owncloud/calendar/. Make sure this folder is writable by frappe user. Leave this field empty if you want to make the file public.",
+   "description": "Absolute path of the folder in which the ICS file is saved, for example /home/frappe/owncloud/calendar/. Make sure this folder is writable by the frappe user. Leave empty to save it in the site's private files folder. A folder inside a site's public folder is refused.",
    "fieldname": "ics_folder_path",
    "fieldtype": "Data",
    "label": "ICS folder path"
@@ -195,6 +202,13 @@
    "label": "Allow Workdays on Holidays"
   },
   {
+   "default": "0",
+   "description": "When enabled, saving or deleting an Employee Checkin refreshes the Workday of that date in the background, creating it if needed. Keeps the current day up to date instead of waiting for the scheduled job. Manual corrections on a Workday are overwritten as soon as a checkin of that date changes.",
+   "fieldname": "update_workday_on_employee_checkin",
+   "fieldtype": "Check",
+   "label": "Update Workday on Employee Checkin"
+  },
+  {
    "description": "Used to auto-fill Weekly Working Hours > Hours > Break Minutes when the value is 0. If users edit Break Minutes manually, it cannot be saved below the matching minimum rule.",
    "fieldname": "minimum_break_rule",
    "fieldtype": "Table",
@@ -212,7 +226,7 @@
    "label": "Half Day Holidays"
   },
   {
-   "description": "Dates that count as half-day holidays. On these days, target working hours are 50% of the employee\u2019s normal daily target (e.g. 24 Dec, 31 Dec). This avoids treating half a day\u2019s work as full overtime or as missing hours.\n",
+   "description": "Dates that count as half-day holidays. On these days, target working hours are 50% of the employee’s normal daily target (e.g. 24 Dec, 31 Dec). This avoids treating half a day’s work as full overtime or as missing hours.\n",
    "fieldname": "half_day_holidays",
    "fieldtype": "Table",
    "label": "Half Day Holidays",
@@ -248,12 +262,47 @@
    "fieldname": "enable_overtime_ledger_feature",
    "fieldtype": "Check",
    "label": "Enable Overtime Ledger Feature"
+  },
+  {
+   "fieldname": "checkins_tab",
+   "fieldtype": "Tab Break",
+   "label": "Check-ins"
+  },
+  {
+   "description": "The Datafox RFID terminal sends punches to /api/method/hr_addon.datafox.api.handle_rfid_scan. Each request must carry the secret below as the URL parameter token or the header X-Datafox-Token. Without a secret every punch from the terminal is refused.",
+   "fieldname": "datafox_section",
+   "fieldtype": "Section Break",
+   "label": "Datafox Terminal"
+  },
+  {
+   "description": "Shared secret configured in the terminal's URL. Can also be set as datafox_secret in site_config.json.",
+   "fieldname": "datafox_secret",
+   "fieldtype": "Password",
+   "label": "Datafox Secret"
+  },
+  {
+   "description": "Optional. IP addresses or networks (CIDR, e.g. 192.168.10.0/24) the terminal connects from, one per line or comma separated. Leave empty to accept any address that sends the secret.",
+   "fieldname": "datafox_allowed_ips",
+   "fieldtype": "Small Text",
+   "label": "Datafox Allowed IPs"
+  },
+  {
+   "fieldname": "column_break_datafox",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "15",
+   "description": "A punch whose time is more than this many minutes away from the server clock is refused. A punch up to this far ahead is stored at the server time. 0 uses the default of 15 minutes. Raise it if the terminal uploads punches it buffered while offline.",
+   "fieldname": "datafox_max_clock_skew_minutes",
+   "fieldtype": "Int",
+   "label": "Datafox Max Clock Difference (Minutes)",
+   "non_negative": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-06-03 17:49:33.500324",
+ "modified": "2026-12-10 23:59:00.000000",
  "modified_by": "Administrator",
  "module": "HR Addon",
  "name": "HR Addon Settings",
