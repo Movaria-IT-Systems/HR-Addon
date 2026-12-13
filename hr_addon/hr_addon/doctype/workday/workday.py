@@ -736,7 +736,7 @@ def get_actual_employee_log(aemployee, adate, skip_workday_if_no_weekly_hours=No
     return new_workday
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def set_attendance_in_employee_checkins(employee_checkins, attendance):
 	if isinstance(employee_checkins, str):
 		import json
@@ -1122,7 +1122,7 @@ def generate_workdays_scheduled_job():
 	generate_workdays_for_past_7_days_now()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def generate_workdays_for_past_7_days_now():
 	import time
 	from hr_addon.api.access import HR_ADMIN_ROLES
@@ -1370,7 +1370,7 @@ def bulk_process_workdays_background(data,flag):
 	)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def bulk_process_workdays(data,flag):
 	import json
 	from hr_addon.api.access import HR_ROLES

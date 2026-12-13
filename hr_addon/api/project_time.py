@@ -65,7 +65,7 @@ def get_my_project_time(year, month):
 	return _month_payload(employee, start, end)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_my_project_time(year, month, entries):
 	employee = _current_employee()
 	start, end = _month_bounds(year, month)

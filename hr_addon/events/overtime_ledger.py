@@ -564,7 +564,7 @@ def get_overtime_ledger_entries(employee, from_date=None, to_date=None, limit=10
 	return entries
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def repost_overtime_for_employee(employee, from_date):
 	"""
 	Manually trigger reposting of overtime balances for an employee

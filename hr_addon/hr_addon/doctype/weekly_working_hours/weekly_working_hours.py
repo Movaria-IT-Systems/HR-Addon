@@ -134,7 +134,7 @@ def get_latest_submitted_weekly_working_hours_for_employee(employee):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def set_from_to_dates():
 	from hr_addon.api.access import HR_ADMIN_ROLES
 

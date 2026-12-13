@@ -293,7 +293,7 @@ def clear_workday_reference_on_attendance_trash(doc, method=None):
 		pass
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def delete_workday_and_workday_creation_log_on_attendance_cancel(doc, method=None):
 	"""Delete linked Workday and Workday Creation Log when Attendance is cancelled."""
 	import json

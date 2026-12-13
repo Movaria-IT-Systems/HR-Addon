@@ -197,7 +197,7 @@ def _assert_can_decide(employee):
 		frappe.throw(_("You are not the approver for this employee."), frappe.PermissionError)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def decide_request(kind, name, decision):
 	"""Approve or reject one waiting request. `kind` is leave or home_office."""
 	if decision not in ("approve", "reject"):
