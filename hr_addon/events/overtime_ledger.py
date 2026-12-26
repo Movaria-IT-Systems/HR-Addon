@@ -7,6 +7,7 @@ from frappe import _
 from frappe.utils import now, flt, get_datetime, get_time, getdate, cint
 from frappe.query_builder import Order
 from frappe.query_builder.functions import Count
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 
 # Written by reverse_attendance_overtime_ledger_entry, reverse_workday_leave_ole, etc.
 REVERSAL_REMARK_MARKER = "Reversal of"
@@ -116,7 +117,7 @@ def update_employee_overtime_balance(employee):
 	
 	frappe.db.set_value("Employee", employee, "custom_current_overtime_hours", balance_info.get("balance"), update_modified=False)
 	frappe.db.set_value("Employee", employee, "custom_overtime_ledger_entry", balance_info.get("last_entry"), update_modified=False)
-	frappe.db.commit()
+	commit_unless_in_hook()
 	
 
 

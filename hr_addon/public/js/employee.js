@@ -48,14 +48,13 @@ add_custom_links = (fieldname, doctype, docname) => {
 	if (!docname || !cur_frm.fields_dict[fieldname]) {
 		return;
 	}
-	const doctype_url = doctype.replace(/ /g, "-").toLowerCase();
 	cur_frm.fields_dict[fieldname].$wrapper.html(
 		`<div class="form-group">
       <div class="clearfix">
         <label class="control-label" style="padding-right: 0px;">${doctype}</label>
       </div>
       <div class="control-input-wrapper">
-        <a class="control-value like-disabled-input" href="/app/${doctype_url}/${docname}">${docname}</a>
+        <a class="control-value like-disabled-input" href="${frappe.utils.get_form_link(doctype, docname)}">${docname}</a>
       </div>
     </div>`
 	);
@@ -69,7 +68,7 @@ function add_overtime_balance_report_link(frm) {
 
 	const hours = flt(frm.doc.custom_current_overtime_hours);
 	const hours_label = Number.isFinite(hours) ? hours.toFixed(2) : "0.00";
-	const report_url = `/app/query-report/Overtime%20Ledger?employee=${encodeURIComponent(frm.doc.name)}`;
+	const report_url = `${frappe.router.make_url(["query-report", "Overtime Ledger"])}?employee=${encodeURIComponent(frm.doc.name)}`;
 
 	field.$wrapper.html(
 		`<div class="form-group">

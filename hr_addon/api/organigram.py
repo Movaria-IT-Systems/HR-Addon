@@ -246,9 +246,10 @@ def _roles_by_user(user_ids):
 
 
 def _profiles(user_ids):
+	"""Role profile per user. Frappe 16 allows several per user: all of them, comma separated."""
 	if not user_ids:
 		return {}
-	return {
+	profiles = {
 		row.name: row.role_profile_name
 		for row in frappe.get_all(
 			"User",
@@ -259,6 +260,20 @@ def _profiles(user_ids):
 		)
 		if row.role_profile_name
 	}
+	if frappe.get_meta("User").has_field("role_profiles"):
+		several = {}
+		for row in frappe.get_all(
+			"User Role Profile",
+			filters={"parent": ["in", user_ids], "parenttype": "User", "parentfield": "role_profiles"},
+			fields=["parent", "role_profile"],
+			order_by="parent, idx",
+			limit_page_length=0,
+			ignore_permissions=True,
+		):
+			if row.role_profile:
+				several.setdefault(row.parent, []).append(row.role_profile)
+		profiles.update({user: ", ".join(names) for user, names in several.items()})
+	return profiles
 
 
 def _user_names(user_ids):

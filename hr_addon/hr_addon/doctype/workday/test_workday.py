@@ -739,22 +739,51 @@ class TestApplyHalfDayHolidayTargets(FrappeTestCase):
 class TestDateIsInHolidayList(FrappeTestCase):
 	# date_is_in_holiday_list: returns False when employee has no holiday list.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.msgprint")
-	@patch(
-		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
-		return_value=None,
-	)
+	@patch("hr_addon.hr_addon.doctype.workday.workday.holiday_list_on", return_value=None)
 	def test_date_is_in_holiday_list_without_holiday_list(self, _mock_cached, _mock_msgprint):
 		self.assertFalse(date_is_in_holiday_list("HR-EMP-00001", "2026-06-02"))
 
 	# date_is_in_holiday_list: returns True when date exists in employee holiday list.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.qb.from_")
-	@patch(
-		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
-		return_value="Test Holidays",
-	)
+	@patch("hr_addon.hr_addon.doctype.workday.workday.holiday_list_on", return_value="Test Holidays")
 	def test_date_is_in_holiday_list_when_date_is_holiday(self, _mock_cached, mock_from):
 		mock_from.return_value = _mock_qb_query_chain([{"holiday_date": "2026-06-02"}])
 		self.assertTrue(date_is_in_holiday_list("HR-EMP-00001", "2026-06-02"))
+
+	def test_follows_the_holiday_list_assigned_for_the_day(self):
+		"""HRMS 16: a later Holiday List Assignment replaces the list from its start date."""
+		if not frappe.get_hooks("employee_holiday_list"):
+			self.skipTest("Holiday List Assignment starts with HRMS 16")
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		employee = make_employee("hla_workday@test.local", company="_Test Company")
+		for year, holiday in ((2031, "2031-05-01"), (2032, "2032-01-06")):
+			name = f"HR Addon HLA {year}"
+			if not frappe.db.exists("Holiday List", name):
+				frappe.get_doc(
+					{
+						"doctype": "Holiday List",
+						"holiday_list_name": name,
+						"from_date": f"{year}-01-01",
+						"to_date": f"{year}-12-31",
+						"holidays": [{"holiday_date": holiday, "description": "Test"}],
+					}
+				).insert()
+			frappe.get_doc(
+				{
+					"doctype": "Holiday List Assignment",
+					"applicable_for": "Employee",
+					"assigned_to": employee,
+					"holiday_list": name,
+					"from_date": f"{year}-01-01",
+				}
+			).submit()
+
+		with patch("hr_addon.hr_addon.doctype.workday.workday.frappe.msgprint"):
+			self.assertTrue(date_is_in_holiday_list(employee, "2031-05-01"))
+			self.assertTrue(date_is_in_holiday_list(employee, "2032-01-06"))
+			# 1 May is a holiday of the 2031 list only
+			self.assertFalse(date_is_in_holiday_list(employee, "2032-05-01"))
 
 
 def _bare_workday(**fields):

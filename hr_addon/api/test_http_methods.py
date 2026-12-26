@@ -38,7 +38,7 @@ WRITERS = (
 class TestWriterHttpMethods(FrappeTestCase):
 	def test_writers_take_post_only(self):
 		for fn in WRITERS:
-			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"], fn.__name__)
+			self.assertEqual(list(frappe.allowed_http_methods_for_whitelisted_func[fn]), ["POST"], fn.__name__)
 
 	def test_get_on_a_writer_is_refused(self):
 		for http_method, refused in (("GET", True), ("POST", False)):
@@ -51,10 +51,9 @@ class TestWriterHttpMethods(FrappeTestCase):
 
 	def test_datafox_terminal_keeps_get(self):
 		# The terminal sends its punches as GET query strings.
-		self.assertEqual(
-			sorted(frappe.allowed_http_methods_for_whitelisted_func[datafox_api.handle_rfid_scan]),
-			["GET", "POST"],
-		)
+		# Frappe 16 lists QUERY next to GET.
+		allowed = set(frappe.allowed_http_methods_for_whitelisted_func[datafox_api.handle_rfid_scan])
+		self.assertEqual(allowed - {"QUERY"}, {"GET", "POST"})
 
 	def test_readers_stay_get(self):
 		for fn in (

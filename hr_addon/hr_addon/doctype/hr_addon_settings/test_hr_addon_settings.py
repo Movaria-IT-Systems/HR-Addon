@@ -73,3 +73,22 @@ class TestLeaveCalendarExport(FrappeTestCase):
 			):
 				remove_public_ics_files("Team")
 			self.assertEqual(sorted(os.listdir(folder)), ["keep.txt"])
+
+
+class TestHrmsOvertimeSwitches(FrappeTestCase):
+	def test_switches_are_hidden_while_the_ledger_is_on(self):
+		"""HRMS 16 overtime cannot be switched on next to the Overtime Ledger."""
+		from hr_addon.hr_addon.hrms_overtime import sync_hrms_overtime_switches
+
+		if not frappe.get_meta("Shift Type").has_field("allow_overtime"):
+			self.skipTest("HRMS overtime starts with HRMS 16")
+
+		def hidden():
+			return bool(frappe.get_meta("Shift Type").get_field("allow_overtime").hidden)
+
+		with patch("hr_addon.hr_addon.hrms_overtime.is_overtime_ledger_enabled", return_value=1):
+			sync_hrms_overtime_switches()
+			self.assertTrue(hidden())
+		with patch("hr_addon.hr_addon.hrms_overtime.is_overtime_ledger_enabled", return_value=0):
+			sync_hrms_overtime_switches()
+			self.assertFalse(hidden())

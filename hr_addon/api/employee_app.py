@@ -15,6 +15,7 @@ from frappe import _
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime
 
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
+from hr_addon.hr_addon.holiday_lists import holiday_list_on
 
 ATTENTION_STATUSES = {"Missing Checkin", "Absent", "Missing"}
 # A second punch this close to the previous one is a double tap, not a new stretch of work.
@@ -43,7 +44,7 @@ def _current_employee():
 
 
 def _is_holiday(employee, log_date):
-	holiday_list = frappe.get_cached_value("Employee", employee, "holiday_list")
+	holiday_list = holiday_list_on(employee, log_date)
 	if not holiday_list:
 		return False
 	return bool(
