@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 from frappe.utils import now
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 
 class OvertimeLedgerEntry(Document):
 	def cancel(self):
@@ -45,7 +46,7 @@ class OvertimeLedgerEntry(Document):
 				)
 		
 		# Commit changes to database
-		frappe.db.commit()
+		commit_unless_in_hook()
 		
 		# Show success message
 		frappe.msgprint(
@@ -266,7 +267,7 @@ def set_ole_as_cancel(voucher_type, voucher_no):
 	
 	frappe.logger().debug(f"set_ole_as_cancel: Updated {result} rows")
 	
-	frappe.db.commit()
+	commit_unless_in_hook()
 	
 	# Note: We do NOT trigger reposting here
 	# The reversal entry will be created separately and will maintain the balance chain

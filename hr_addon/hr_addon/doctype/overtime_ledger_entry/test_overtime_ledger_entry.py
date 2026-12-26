@@ -601,6 +601,9 @@ class TestOvertimeLedgerEntry(FrappeTestCase):
 		)
 		self.assertAlmostEqual(flt(ole_early.balance_after), 5.0, places=4)
 
+		# Later rows are rebuilt when the transaction commits. Up to Frappe 15 the
+		# insert hook commits by itself, on Frappe 16 the request does.
+		frappe.db.commit()
 		ole_late.reload()
 		self.assertAlmostEqual(flt(ole_late.balance_before), 5.0, places=4)
 		self.assertAlmostEqual(flt(ole_late.balance_after), 8.0, places=4)
@@ -884,7 +887,8 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 			{
 				"employee": employee,
 				"posting_date": posting_date,
-				"posting_time": "08:00:00",
+				# Start of day: the balance "as of now" must include it at any time of day.
+				"posting_time": "00:00:00",
 				"hour_variance": hours,
 				"target_hours": 0,
 				"actual_hours": hours,
@@ -1226,6 +1230,8 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 		la_doc = frappe.get_doc("Leave Application", la.name)
 		la_doc.flags.ignore_permissions = True
 		la_doc.cancel()
+		# The balance is rebuilt at the commit, see test_backdated_ole_reposts_later_entry_balances.
+		frappe.db.commit()
 
 		self.assertEqual(frappe.db.get_value("Attendance", att.name, "docstatus"), 2)
 		self.assertEqual(frappe.db.get_value("Overtime Ledger Entry", ole_name, "is_cancelled"), 1)

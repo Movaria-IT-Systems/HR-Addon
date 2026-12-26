@@ -36,6 +36,11 @@ class HRAddonSettings(Document):
 		self.validate_minimum_break_rules()
 		self.validate_ics_export()
 
+	def on_update(self):
+		from hr_addon.hr_addon.hrms_overtime import sync_hrms_overtime_switches
+
+		sync_hrms_overtime_switches()
+
 	def validate_ics_export(self):
 		if self.ics_folder_path and is_public_path(self.ics_folder_path):
 			frappe.throw(

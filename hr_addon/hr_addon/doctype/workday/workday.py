@@ -10,6 +10,8 @@ from frappe.query_builder import DocType
 from pypika import Order
 from pypika.functions import Date
 from hrms.hr.utils import get_holiday_dates_for_employee
+from hr_addon.hr_addon.holiday_lists import holiday_list_on
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from hr_addon.events.attendance import (
 	get_effective_ole_target_hours,
 	get_ole_hour_variance_for_attendance,
@@ -1057,7 +1059,7 @@ def is_non_working_day_for_employee(employee, date, leave_type=None):
 
 @frappe.whitelist()
 def date_is_in_holiday_list(employee, date):
-    holiday_list = frappe.get_cached_value("Employee", employee, "holiday_list")
+    holiday_list = holiday_list_on(employee, date)
     if not holiday_list:
         frappe.msgprint(_("Holiday list not set in {0}").format(employee))
         return False
@@ -1799,7 +1801,7 @@ def _create_new_attendance(doc, hour_variance, att_status, target_for_att, actua
         attendance.name,
         update_modified=True,
     )
-    frappe.db.commit()
+    commit_unless_in_hook()
 
     frappe.msgprint(
         _("{0} Attendance {1} created successfully").format(att_status, attendance.name),
@@ -1940,7 +1942,7 @@ def _create_overtime_ledger_entry(doc, attendance, hour_variance, target_for_att
         ole.name,
         update_modified=False,
     )
-    frappe.db.commit()
+    commit_unless_in_hook()
 
 
 def _resolve_attendance_for_workday_trash(doc):

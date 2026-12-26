@@ -1,4 +1,5 @@
 import frappe
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from frappe import _
 from hr_addon.hr_addon.doctype.overtime_ledger_entry.overtime_ledger_entry import make_ole_entry
 from frappe.utils import flt, get_time, getdate
@@ -158,7 +159,7 @@ def create_overtime_ledger_entry_on_attendance_submit(doc, method=None):
 			frappe.db.set_value("Attendance", doc.name, "custom_overtime_ledger_entry", 
 								overtime_ledger_entry.name, update_modified=False)
 			
-			frappe.db.commit()
+			commit_unless_in_hook()
 			
 			# Show appropriate message based on positive or negative variance
 			if hour_variance > 0:
@@ -239,11 +240,11 @@ def reverse_attendance_overtime_ledger_entry(attendance_name, silent=False):
 
 	if not reversal_ole:
 		frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-		frappe.db.commit()
+		commit_unless_in_hook()
 		return True
 
 	frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-	frappe.db.commit()
+	commit_unless_in_hook()
 
 	if not silent:
 		frappe.msgprint(

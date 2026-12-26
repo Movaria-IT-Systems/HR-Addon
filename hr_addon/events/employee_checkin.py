@@ -182,14 +182,14 @@ def has_checkins(employee, log_date):
 
 
 def _sync_redis_key(employee, log_date, suffix):
-	return frappe.cache().make_key(
+	return frappe.cache.make_key(
 		f"hr_addon:workday-sync:{suffix}:{employee}:{getdate(log_date)}"
 	)
 
 
 def _bump_sync_generation(employee, log_date):
 	try:
-		cache = frappe.cache()
+		cache = frappe.cache
 		key = _sync_redis_key(employee, log_date, "gen")
 		value = cache.incr(key)
 		cache.expire(key, 6 * 60 * 60)
@@ -200,7 +200,7 @@ def _bump_sync_generation(employee, log_date):
 
 def _sync_generation(employee, log_date):
 	try:
-		value = frappe.cache().get(_sync_redis_key(employee, log_date, "gen"))
+		value = frappe.cache.get(_sync_redis_key(employee, log_date, "gen"))
 		return int(value) if value is not None else 0
 	except Exception:
 		return 0
@@ -210,13 +210,13 @@ def _acquire_sync_lock(employee, log_date):
 	"""True when this worker owns the day. False when another rebuild does. None without Redis."""
 	try:
 		key = _sync_redis_key(employee, log_date, "lock")
-		return bool(frappe.cache().set(key, b"1", nx=True, ex=180))
+		return bool(frappe.cache.set(key, b"1", nx=True, ex=180))
 	except Exception:
 		return None
 
 
 def _release_sync_lock(employee, log_date):
 	try:
-		frappe.cache().delete(_sync_redis_key(employee, log_date, "lock"))
+		frappe.cache.delete(_sync_redis_key(employee, log_date, "lock"))
 	except Exception:
 		return

@@ -13,6 +13,7 @@ from frappe.utils import add_days, flt, getdate
 
 from hr_addon.api.access import is_hr, leave_detail_scope, supervised_employees
 from hr_addon.api.employee_app import _current_employee, _days_for_range, _looks_like_illness, _month_bounds
+from hr_addon.hr_addon.holiday_lists import holiday_lists_on
 
 WORKED_STATUSES = {"Present", "Half Day", "Missing Checkin"}
 # The Home card is opened by every employee, often. Absences change rarely.
@@ -140,7 +141,7 @@ def _team_today_key(company, today):
 
 
 def clear_team_today_cache(doc=None, method=None):
-	frappe.cache().delete_keys("hr_addon:team-today:")
+	frappe.cache.delete_keys("hr_addon:team-today:")
 
 
 def _expected_today(employees, today):
@@ -164,7 +165,8 @@ def _expected_today(employees, today):
 
 def _off_today(members, today):
 	"""Employees for whom today is in their holiday list."""
-	lists = {member.holiday_list for member in members if member.holiday_list}
+	assigned = holiday_lists_on([member.name for member in members], today)
+	lists = {holiday_list for holiday_list in assigned.values() if holiday_list}
 	if not lists:
 		return set()
 	holiday_lists = set(
@@ -175,7 +177,7 @@ def _off_today(members, today):
 			ignore_permissions=True,
 		)
 	)
-	return {member.name for member in members if member.holiday_list in holiday_lists}
+	return {employee for employee, holiday_list in assigned.items() if holiday_list in holiday_lists}
 
 
 def _half_day_on(row, day):
@@ -192,7 +194,7 @@ def team_today_rows(company, today):
 	members = frappe.get_all(
 		"Employee",
 		filters={"company": company, "status": "Active"},
-		fields=["name", "employee_name", "holiday_list"],
+		fields=["name", "employee_name"],
 		ignore_permissions=True,
 	)
 	if not members:
@@ -276,7 +278,7 @@ def get_team_today():
 	company = frappe.db.get_value("Employee", me, "company")
 	today = getdate()
 	key = _team_today_key(company, today)
-	cache = frappe.cache()
+	cache = frappe.cache
 	data = cache.get_value(key, expires=True)
 	if data is None:
 		data = team_today_rows(company, today)

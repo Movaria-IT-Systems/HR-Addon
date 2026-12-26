@@ -31,7 +31,7 @@ def _configured_secret():
 def _report_missing_secret():
     """Every refused punch is logged to the file log, the Error Log gets one entry per hour."""
     _logger().error("Datafox punch refused: no Datafox Secret in HR Addon Settings or site_config.")
-    cache = frappe.cache()
+    cache = frappe.cache
     key = "hr_addon:datafox:missing-secret-reported"
     if cache.get_value(key, expires=True):
         return

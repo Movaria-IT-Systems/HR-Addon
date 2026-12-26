@@ -1,4 +1,5 @@
 import frappe
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from frappe import _
 from datetime import datetime, timedelta
 
@@ -186,7 +187,7 @@ def reverse_workday_leave_ole(workday_name, silent=True):
 			"Workday", workday_name, "custom_overtime_ledger_entry", None, update_modified=False
 		)
 
-	frappe.db.commit()
+	commit_unless_in_hook()
 
 	if not silent:
 		frappe.msgprint(
@@ -248,7 +249,7 @@ def restore_overtime_on_leave_cancel(doc, method=None):
 		}, allow_when_disabled=True)
 
 		frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-		frappe.db.commit()
+		commit_unless_in_hook()
 
 		frappe.msgprint(
 			_("Reversal Overtime Ledger Entry created (restored {0} hours)").format(
