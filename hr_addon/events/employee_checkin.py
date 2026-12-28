@@ -102,6 +102,7 @@ def sync_workday(employee, log_date):
 
 def _sync_workday_once(employee, log_date):
 	from hr_addon.hr_addon.doctype.workday.workday import has_weekly_working_hours_for_date
+	from hr_addon.hr_addon.time_tracking import tracks_time
 
 	log_date = getdate(log_date)
 
@@ -116,6 +117,11 @@ def _sync_workday_once(employee, log_date):
 	)
 
 	if not workday_name and not has_checkins(employee, log_date):
+		return
+
+	# HR may correct check-ins of someone who does not track time. A day from before
+	# the switch is rebuilt, but no new Workday, hours or overtime are created.
+	if not workday_name and not tracks_time(employee):
 		return
 
 	setattr(frappe.flags, SYNC_FLAG, True)

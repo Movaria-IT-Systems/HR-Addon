@@ -26,6 +26,7 @@ from hr_addon.api.employee_app import (
 	schedule_kind,
 )
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
+from hr_addon.hr_addon.time_tracking import assert_tracks_time
 
 MONTH_FIELD = "custom_project_hours_month"
 # Stored activity type, and the label shown in the app.
@@ -68,6 +69,7 @@ def get_my_project_time(year, month):
 @frappe.whitelist(methods=["POST"])
 def save_my_project_time(year, month, entries):
 	employee = _current_employee()
+	assert_tracks_time(employee)
 	start, end = _month_bounds(year, month)
 	_ensure_setup()
 	parsed = _parse_entries(entries)

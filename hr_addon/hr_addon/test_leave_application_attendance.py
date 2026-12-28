@@ -42,6 +42,18 @@ class TestLeaveAttendanceConflict(FrappeTestCase):
 
 	@patch.object(HrAddonLeaveApplication, "_date_charges_leave", return_value=True)
 	@patch("hr_addon.overrides.custom_leave_application.frappe.get_all")
+	def test_sickness_on_a_home_office_day_is_not_blocked(self, mock_get_all, _charges):
+		mock_get_all.return_value = [
+			SimpleNamespace(name="ATT-1", attendance_date="2026-09-28", status="Work From Home"),
+		]
+		doc = _application()
+		doc.leave_type = "Sick Leave"
+		doc.validate_attendance()
+
+	# formatdate reads the language through the mocked get_all.
+	@patch("hr_addon.overrides.custom_leave_application.formatdate", new=str)
+	@patch.object(HrAddonLeaveApplication, "_date_charges_leave", return_value=True)
+	@patch("hr_addon.overrides.custom_leave_application.frappe.get_all")
 	def test_work_from_home_on_a_working_day_still_blocks_leave(self, mock_get_all, _charges):
 		mock_get_all.return_value = [
 			SimpleNamespace(name="ATT-1", attendance_date="2026-09-28", status="Work From Home"),

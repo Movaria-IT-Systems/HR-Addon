@@ -8,6 +8,8 @@ from frappe.utils import cint, now_datetime, getdate
 from frappe.utils.password import get_decrypted_password
 from werkzeug.wrappers import Response
 
+from hr_addon.hr_addon.time_tracking import tracks_time
+
 DEFAULT_MAX_CLOCK_SKEW_MINUTES = 15
 SECRET_HEADER = "X-Datafox-Token"
 SECRET_PARAM = "token"
@@ -147,6 +149,8 @@ def handle_rfid_scan(**kwargs):
         if not employee:
             _logger().info(f"Datafox punch refused: no active employee with badge {badge_id}")
             return _reply("Employee not found")
+        if not tracks_time(employee.name):
+            return _reply("Time tracking is off for you")
 
         # Convert Kennung to log_type
         log_type = "IN" if str(log_direction).upper() == "K" else "OUT"

@@ -40,6 +40,9 @@ doctype_js = {
 required_apps = ["hrms"]
 
 doc_events = {
+	"Employee": {
+		"validate": "hr_addon.hr_addon.time_tracking.only_hr_changes_time_tracking",
+	},
 	"Timesheet": {
 		"before_validate": "hr_addon.api.project_time.keep_project_hours_internal",
 	},
@@ -61,6 +64,7 @@ doc_events = {
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Employee Checkin": {
+		"validate": "hr_addon.hr_addon.time_tracking.refuse_checkin_without_time_tracking",
 		"on_update": "hr_addon.events.employee_checkin.enqueue_workday_sync",
 		"on_trash": "hr_addon.events.employee_checkin.enqueue_workday_sync",
 	},

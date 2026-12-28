@@ -11,6 +11,7 @@ from pypika import Order
 from pypika.functions import Date
 from hrms.hr.utils import get_holiday_dates_for_employee
 from hr_addon.hr_addon.holiday_lists import holiday_list_on
+from hr_addon.hr_addon.time_tracking import tracks_time
 from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from hr_addon.events.attendance import (
 	get_effective_ole_target_hours,
@@ -397,6 +398,10 @@ def get_unmarked_range(employee, from_day, to_day):
 
 	for emp in employee_list:
 		assert_can_see_employee(emp)
+	# Without time tracking there is nothing to mark: no check-ins, no Workday.
+	employee_list = [emp for emp in employee_list if tracks_time(emp)]
+	if not employee_list:
+		return []
 	# If only one employee, use the old logic for backward compatibility
 	if len(employee_list) == 1:
 		single_employee = employee_list[0]
@@ -1396,6 +1401,11 @@ def bulk_process_workdays(data,flag):
 	for emp in employee_list:
 		if frappe.get_value('Employee', emp, 'status') != "Active":
 			frappe.throw(_("{0} is not active").format(frappe.get_desk_link('Employee', emp)))
+
+	untracked = [emp for emp in employee_list if not tracks_time(emp)]
+	employee_list = [emp for emp in employee_list if emp not in untracked]
+	if not employee_list:
+		frappe.throw(_("Time tracking is off for {0}.").format(", ".join(untracked)))
 
 	# If unmarked_days is not provided, generate it from date range
 	if not data.unmarked_days:

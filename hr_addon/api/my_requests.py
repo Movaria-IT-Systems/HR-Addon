@@ -10,7 +10,7 @@ approved the usual way. Only drafts can be changed or withdrawn here.
 
 import frappe
 from frappe import _
-from frappe.utils import cint, date_diff, flt, getdate
+from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate
 
 from hr_addon.api.employee_app import _current_employee, _looks_like_illness
 
@@ -68,7 +68,7 @@ def request_payload(doc):
 @frappe.whitelist()
 def get_my_requests():
 	"""Every vacation, sick and home office request of the logged-in employee."""
-	from hr_addon.hr_addon.leave_days import charged_leave_days
+	from hr_addon.hr_addon.leave_days import charged_leave_days, home_office_days
 
 	employee = _current_employee()
 	leaves = frappe.get_all(
@@ -91,7 +91,7 @@ def get_my_requests():
 	homes = frappe.get_all(
 		"Attendance Request",
 		filters={"employee": employee, "reason": "Work From Home"},
-		fields=["name", "from_date", "to_date", "half_day", "explanation", "docstatus"],
+		fields=["name", "from_date", "to_date", "half_day", "half_day_date", "explanation", "docstatus"],
 		order_by="from_date desc",
 		limit=80,
 	)
@@ -133,7 +133,11 @@ def get_my_requests():
 				"from_date": str(row.from_date),
 				"to_date": str(row.to_date),
 				"leave_type": None,
-				"days": date_diff(row.to_date, row.from_date) + 1,
+				"days": sum(
+					home_office_days(
+						employee, row.from_date, row.to_date, row.half_day, row.half_day_date
+					).values()
+				),
 				"calendar_days": date_diff(row.to_date, row.from_date) + 1,
 				"half_day": bool(row.half_day),
 				"note": row.explanation or "",
@@ -225,6 +229,22 @@ def get_request_options(from_date, exclude=None):
 					"without_pay": True,
 				}
 			)
+	# Nobody has to be given sick days before falling ill. A sick leave type that may go
+	# negative is always offered, without a balance.
+	for leave_type in frappe.get_all(
+		"Leave Type", filters={"allow_negative": 1}, pluck="name", ignore_permissions=True
+	):
+		if _looks_like_illness(leave_type) and not any(row["leave_type"] == leave_type for row in options):
+			options.append(
+				{
+					"leave_type": leave_type,
+					"illness": True,
+					"balance": None,
+					"waiting": flt(waiting.get(leave_type)),
+					"available": None,
+					"without_pay": False,
+				}
+			)
 	options.sort(key=lambda row: (not row["illness"], row["without_pay"], row["leave_type"]))
 	return {"leave_types": options}
 
@@ -249,13 +269,83 @@ def preview_leave_days(leave_type, from_date, to_date=None, half_day=0, half_day
 	return {"days": flt(days)}
 
 
+def _allocation_end(employee, leave_type, day):
+	"""Last day of the leave allocation that covers `day`, or None."""
+	return frappe.db.get_value(
+		"Leave Allocation",
+		{
+			"employee": employee,
+			"leave_type": leave_type,
+			"docstatus": 1,
+			"from_date": ["<=", day],
+			"to_date": [">=", day],
+		},
+		"to_date",
+	)
+
+
+def split_by_allocation(employee, leave_type, from_date, to_date):
+	"""The periods to request, one per leave allocation.
+
+	Vacation over New Year comes from two years' allocations, and Frappe HR takes
+	one allocation per Leave Application. Types without a fixed balance stay whole.
+	"""
+	free = frappe.db.get_value("Leave Type", leave_type, ["is_lwp", "allow_negative"])
+	if free and any(free):
+		return [(from_date, to_date)]
+	periods = []
+	start = from_date
+	while start <= to_date:
+		last = _allocation_end(employee, leave_type, start)
+		if not last:
+			if periods:
+				frappe.throw(
+					_("No {0} is allocated to you from {1} on. Ask HR, or end the request on {2}.").format(
+						_(leave_type), formatdate(start), formatdate(add_days(start, -1))
+					)
+				)
+			return [(from_date, to_date)]
+		end = min(getdate(last), to_date)
+		periods.append((start, end))
+		start = add_days(end, 1)
+	return periods
+
+
 @frappe.whitelist(methods=["POST"])
 def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, half_day_date=None, note=None, name=None):
+	from hr_addon.hr_addon.leave_days import charged_leave_days
+
 	employee = _current_employee()
 	doctype = _doctype(kind)
 	from_date = getdate(from_date)
 	to_date = getdate(to_date or from_date)
 	half_day = cint(half_day)
+
+	if kind == "leave":
+		if not leave_type:
+			frappe.throw(_("Choose a leave type."))
+		if to_date < from_date:
+			frappe.throw(_("The end date must be on or after the start date."))
+		half_date = getdate(half_day_date or from_date) if half_day else None
+		if half_date and from_date == to_date:
+			half_date = from_date
+		if half_date and not from_date <= half_date <= to_date:
+			frappe.throw(_("Half Day Date should be between From Date and To Date"))
+		periods = [
+			(start, end, half_date if half_date and start <= half_date <= end else None)
+			for start, end in split_by_allocation(employee, leave_type, from_date, to_date)
+		]
+		# A part that falls only on free days deducts nothing, so it is not requested.
+		charged = [
+			period
+			for period in periods
+			if charged_leave_days(employee, leave_type, period[0], period[1], bool(period[2]), period[2]) > 0
+		] or periods[:1]
+		saved = [
+			_save_leave(employee, leave_type, *period, note, name if index == 0 else None)
+			for index, period in enumerate(charged)
+		]
+		return {**request_payload(saved[0]), "parts": len(saved)}
 
 	if name:
 		doc = _own_draft(doctype, name, employee)
@@ -269,21 +359,31 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	doc.half_day = half_day
 	doc.half_day_date = getdate(half_day_date or from_date) if half_day else None
 
-	if kind == "leave":
-		if not leave_type:
-			frappe.throw(_("Choose a leave type."))
-		from hrms.hr.doctype.leave_application.leave_application import get_leave_approver
-
-		doc.leave_type = leave_type
-		doc.description = note or ""
-		if not doc.leave_approver:
-			doc.leave_approver = get_leave_approver(employee)
-	else:
-		doc.reason = "Work From Home"
-		doc.explanation = note or ""
-
+	doc.reason = "Work From Home"
+	doc.explanation = note or ""
 	doc.save()
-	return request_payload(doc)
+	return {**request_payload(doc), "parts": 1}
+
+
+def _save_leave(employee, leave_type, from_date, to_date, half_day_date, note, name=None):
+	from hrms.hr.doctype.leave_application.leave_application import get_leave_approver
+
+	if name:
+		doc = _own_draft("Leave Application", name, employee)
+	else:
+		doc = frappe.new_doc("Leave Application")
+		doc.employee = employee
+		doc.company = frappe.db.get_value("Employee", employee, "company")
+	doc.from_date = from_date
+	doc.to_date = to_date
+	doc.half_day = 1 if half_day_date else 0
+	doc.half_day_date = half_day_date
+	doc.leave_type = leave_type
+	doc.description = note or ""
+	if not doc.leave_approver:
+		doc.leave_approver = get_leave_approver(employee)
+	doc.save()
+	return doc
 
 
 @frappe.whitelist(methods=["POST"])
