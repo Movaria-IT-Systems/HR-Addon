@@ -71,6 +71,11 @@ class TestTeamCell(FrappeTestCase):
 		cell = team_cell(_day("Present", actual_working_hours=8.5), hours=False)
 		self.assertEqual((cell["kind"], cell["hours"]), ("work", 0))
 
+	def test_colleague_cannot_tell_a_forgotten_checkin(self):
+		worked = team_cell(_day("Present", actual_working_hours=8.5), leave_detail=False, hours=False)
+		missing = team_cell(_day("Missing"), leave_detail=False, hours=False)
+		self.assertEqual(worked, missing)
+
 
 class TestTeamToday(FrappeTestCase):
 	def test_viewer_without_detail_gets_absent(self):

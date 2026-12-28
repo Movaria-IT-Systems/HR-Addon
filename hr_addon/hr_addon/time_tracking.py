@@ -19,21 +19,33 @@ def tracks_time(employee):
 	# Until the migration has added the field, everyone tracks time as before.
 	if not frappe.get_meta("Employee").has_field(FIELD):
 		return True
-	return bool(cint(frappe.get_cached_value("Employee", employee, FIELD)))
+	value = frappe.get_cached_value("Employee", employee, FIELD)
+	return value is None or bool(cint(value))
 
 
 def only_hr_changes_time_tracking(doc, method=None):
 	from hr_addon.api.access import is_hr
 
-	if doc.is_new() or not doc.meta.has_field(FIELD) or not doc.has_value_changed(FIELD):
+	if doc.is_new() or not doc.meta.has_field(FIELD):
+		return
+	if doc.get(FIELD) is None:
+		# Sent by a form that was opened before the field existed. Frappe would store 0.
+		doc.set(FIELD, doc.get_value_before_save(FIELD))
+		return
+	if not doc.has_value_changed(FIELD):
 		return
 	if not is_hr():
 		frappe.throw(_("Only HR can turn time tracking on or off."), frappe.PermissionError)
+
+
+def assert_tracks_time(employee):
+	if not tracks_time(employee):
+		frappe.throw(_("Time tracking is off for you. Ask HR if that looks wrong."), frappe.PermissionError)
 
 
 def refuse_checkin_without_time_tracking(doc, method=None):
 	"""Covers the HR app, the terminal and the desk. HR can still correct old punches."""
 	from hr_addon.api.access import is_hr
 
-	if doc.employee and not tracks_time(doc.employee) and not is_hr():
-		frappe.throw(_("Time tracking is off for you. Ask HR if that looks wrong."), frappe.PermissionError)
+	if doc.employee and not is_hr():
+		assert_tracks_time(doc.employee)

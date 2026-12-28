@@ -26,7 +26,7 @@ from hr_addon.hr_addon.leave_days import (
 	_holiday_dates,
 	charged_leave_days,
 	home_office_days,
-	is_zero_hour_day,
+	zero_hour_test,
 )
 from hr_addon.hr_addon.time_tracking import tracks_time
 
@@ -267,11 +267,12 @@ def _day_kind(day):
 	return "open"
 
 
-def _year_marks(workdays, leaves, homes, start, end, today):
+def _year_marks(workdays, leaves, homes, start, end, today, holidays=()):
 	"""One small mark per calendar day, for the year heatmap.
 
 	Built from the workdays and requests already loaded. It does not walk the
-	weekly schedule, so a year view stays one query deep.
+	weekly schedule, so a year view stays one query deep. `holidays` are public
+	holidays as text dates; without time tracking no Workday would show them.
 	"""
 	today = getdate(today)
 	start, end = getdate(start), getdate(end)
@@ -287,7 +288,7 @@ def _year_marks(workdays, leaves, homes, start, end, today):
 		home = home_on.get(key)
 		day = {
 			"date": key,
-			"status": _field(row, "status", "") or "",
+			"status": _field(row, "status", "") or ("Holiday" if row is None and key in holidays else ""),
 			"actual_working_hours": flt(_field(row, "actual_working_hours", 0)),
 			"first_checkin": _field(row, "first_checkin"),
 			"schedule": "free" if row is None and current.weekday() >= 5 else "",
@@ -299,7 +300,7 @@ def _year_marks(workdays, leaves, homes, start, end, today):
 			"home_office": {"docstatus": cint(_field(home, "docstatus", 1))} if home else None,
 		}
 		kind = _day_kind(day)
-		if row is None and leave is None and home is None and current > today:
+		if kind != "holiday" and row is None and leave is None and home is None and current > today:
 			kind = "future"
 		pending = bool(
 			(leave and cint(_field(leave, "docstatus", 1)) == 0 and kind in ("sick", "leave"))
@@ -440,17 +441,19 @@ def count_sick_times(periods, is_working_day):
 
 
 def _sick_times(employee, leaves, start, end):
-	periods = [
-		(row.from_date, row.to_date)
-		for row in leaves
-		if cint(row.docstatus) == 1 and _looks_like_illness(row.leave_type)
-	]
+	periods = []
+	for row in leaves:
+		if cint(row.docstatus) != 1 or not _looks_like_illness(row.leave_type):
+			continue
+		first, last = max(getdate(row.from_date), start), min(getdate(row.to_date), end)
+		# Only its free days may reach into this period, as over New Year.
+		if charged_leave_days(employee, row.leave_type, first, last) > 0:
+			periods.append((first, last))
 	if len(periods) < 2:
 		return len(periods)
 	holidays = _holiday_dates(employee, start, end)
-	return count_sick_times(
-		periods, lambda day: str(day) not in holidays and not is_zero_hour_day(employee, day)
-	)
+	is_zero = zero_hour_test(employee, start, end)
+	return count_sick_times(periods, lambda day: str(day) not in holidays and not is_zero(day))
 
 
 def _balances(employee, today):
@@ -555,7 +558,9 @@ def get_my_insights(span="month", from_date=None, to_date=None):
 			for row in rows
 		]
 		# One mark per day for the year heatmap. Week and month keep the clock rows.
-		timeline = _year_marks(rows, leaves, homes, start, end, today)
+		timeline = _year_marks(
+			rows, leaves, homes, start, end, today, _holiday_dates(employee, start, end, public_only=True)
+		)
 	else:
 		days = _days_for_range(employee, start, end)
 		chart_days = [_chart_day(day) for day in days]

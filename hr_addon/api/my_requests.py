@@ -327,6 +327,10 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 		if to_date < from_date:
 			frappe.throw(_("The end date must be on or after the start date."))
 		half_date = getdate(half_day_date or from_date) if half_day else None
+		if half_date and from_date == to_date:
+			half_date = from_date
+		if half_date and not from_date <= half_date <= to_date:
+			frappe.throw(_("Half Day Date should be between From Date and To Date"))
 		periods = [
 			(start, end, half_date if half_date and start <= half_date <= end else None)
 			for start, end in split_by_allocation(employee, leave_type, from_date, to_date)

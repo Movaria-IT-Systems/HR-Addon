@@ -217,7 +217,38 @@ class HrAddonLeaveApplication(LeaveApplication):
 
 	def on_cancel(self):
 		super().on_cancel()
+		self._restore_home_office_attendance()
 		self._refresh_covered_workdays()
+
+	def create_or_update_attendance(self, attendance_name, date):
+		"""A sick day replaces home office. Cancelling that home office must not cancel the sick day."""
+		super().create_or_update_attendance(attendance_name, date)
+		if attendance_name and frappe.db.get_value("Attendance", attendance_name, "status") == "On Leave":
+			frappe.db.set_value("Attendance", attendance_name, "attendance_request", None)
+
+	def _restore_home_office_attendance(self):
+		"""Cancelling the leave cancelled the day's Attendance. Home office approved for it applies again."""
+		for name in frappe.get_all(
+			"Attendance Request",
+			filters={
+				"employee": self.employee,
+				"docstatus": 1,
+				"reason": "Work From Home",
+				"from_date": ["<=", self.to_date],
+				"to_date": [">=", self.from_date],
+			},
+			pluck="name",
+		):
+			request = frappe.get_doc("Attendance Request", name)
+			first = max(getdate(self.from_date), getdate(request.from_date))
+			last = min(getdate(self.to_date), getdate(request.to_date))
+			for dt in daterange(first, last):
+				if frappe.db.exists(
+					"Attendance", {"employee": self.employee, "attendance_date": dt, "docstatus": ["<", 2]}
+				):
+					continue
+				if request.should_mark_attendance(dt):
+					request.create_or_update_attendance(dt)
 
 	def _refresh_covered_workdays(self):
 		"""Recompute each Workday in the leave range so punches and leave agree.

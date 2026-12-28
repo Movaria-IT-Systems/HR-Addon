@@ -16,7 +16,7 @@ from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetim
 
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
 from hr_addon.hr_addon.holiday_lists import holiday_list_on
-from hr_addon.hr_addon.time_tracking import tracks_time
+from hr_addon.hr_addon.time_tracking import assert_tracks_time, tracks_time
 
 ATTENTION_STATUSES = {"Missing Checkin", "Absent", "Missing"}
 # A second punch this close to the previous one is a double tap, not a new stretch of work.
@@ -1165,11 +1165,6 @@ def get_my_day(date):
 CLOCK_SKEW = timedelta(minutes=2)
 
 
-def _assert_tracks_time(employee):
-	if not tracks_time(employee):
-		frappe.throw(_("Time tracking is off for you. Ask HR if that looks wrong."), frappe.PermissionError)
-
-
 def _validated_log(log_type, time):
 	log_type = (log_type or "").strip().upper()
 	if log_type not in ("IN", "OUT"):
@@ -1224,7 +1219,7 @@ def save_my_checkin(log_type, time, name=None, latitude=None, longitude=None):
 	Frappe's own lock does not block the correction; the Workday sync links it again.
 	"""
 	employee = _current_employee()
-	_assert_tracks_time(employee)
+	assert_tracks_time(employee)
 	log_type, timestamp = _validated_log(log_type, time)
 	joining_date = frappe.db.get_value("Employee", employee, "date_of_joining")
 	if joining_date and getdate(timestamp) < getdate(joining_date):
@@ -1284,7 +1279,7 @@ def delete_my_checkin(name):
 	from hr_addon.events.employee_checkin import SYNC_FLAG, sync_workday
 
 	employee = _current_employee()
-	_assert_tracks_time(employee)
+	assert_tracks_time(employee)
 	if not name or not frappe.db.exists("Employee Checkin", name):
 		frappe.throw(_("Check-in not found."))
 

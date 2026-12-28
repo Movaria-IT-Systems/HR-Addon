@@ -30,7 +30,7 @@ def team_cell(day, own=False, leave_detail=True, hours=True):
 
 	`own` adds the request behind the cell so the employee can open and edit it.
 	Without `leave_detail` a vacation or sick day is only "absent", without leave type,
-	and a missing check-in does not show.
+	and a day with and without check-ins look the same, so a forgotten one does not show.
 	"""
 	leave = day.get("leave")
 	home = day.get("home_office")
@@ -60,10 +60,10 @@ def team_cell(day, own=False, leave_detail=True, hours=True):
 		cell["pending"] = home.get("docstatus") == 0
 		cell["half_day"] = bool(home.get("half_day"))
 	elif status in WORKED_STATUSES:
-		cell["kind"] = "work"
+		cell["kind"] = "work" if own or leave_detail or hours else "open"
 	elif status in ("Missing", "Absent"):
 		# A forgotten check-in is between the employee, the supervisor and HR.
-		cell["kind"] = "missing" if own or leave_detail else "open"
+		cell["kind"] = "missing" if own or leave_detail or hours else "open"
 	elif status == "Open":
 		cell["kind"] = "open"
 
