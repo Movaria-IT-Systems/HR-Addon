@@ -13,7 +13,7 @@ from frappe import _
 from frappe.utils import date_diff, flt, getdate
 
 from hr_addon.api.employee_app import _looks_like_illness
-from hr_addon.hr_addon.leave_days import charged_leave_days
+from hr_addon.hr_addon.leave_days import charged_leave_days, home_office_days
 
 KINDS = {"leave": "Leave Application", "home_office": "Attendance Request"}
 
@@ -116,7 +116,11 @@ def _home_payload(row):
 		"from_date": str(row.from_date),
 		"to_date": str(row.to_date),
 		"leave_type": None,
-		"days": date_diff(row.to_date, row.from_date) + 1,
+		"days": sum(
+			home_office_days(
+				row.employee, row.from_date, row.to_date, row.half_day, row.half_day_date
+			).values()
+		),
 		"calendar_days": date_diff(row.to_date, row.from_date) + 1,
 		"half_day": bool(row.half_day),
 		"note": row.explanation or "",
@@ -171,6 +175,7 @@ def get_pending_requests():
 			"from_date",
 			"to_date",
 			"half_day",
+			"half_day_date",
 			"explanation",
 			"creation",
 		],

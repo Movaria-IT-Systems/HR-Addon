@@ -9,24 +9,28 @@ approve that employee's leave (hours also to the person they report to).
 """
 
 import frappe
-from frappe.utils import add_days, flt, getdate
+from frappe.utils import add_days, add_months, cint, flt, get_last_day, getdate
 
 from hr_addon.api.access import is_hr, leave_detail_scope, supervised_employees
 from hr_addon.api.employee_app import _current_employee, _days_for_range, _looks_like_illness, _month_bounds
 from hr_addon.hr_addon.holiday_lists import holiday_lists_on
+from hr_addon.hr_addon.leave_days import is_zero_hour_day
 
 WORKED_STATUSES = {"Present", "Half Day", "Missing Checkin"}
 # The Home card is opened by every employee, often. Absences change rarely.
 TEAM_TODAY_TTL = 5 * 60
 TEAM_TODAY_HORIZON_DAYS = 14
 UPCOMING_LIMIT = 5
+# The calendar scrolls past the end of the month; more than this is never shown at once.
+MAX_CALENDAR_DAYS = 93
 
 
 def team_cell(day, own=False, leave_detail=True, hours=True):
 	"""Reduce one day from `_days_for_range` to what a colleague needs to see.
 
 	`own` adds the request behind the cell so the employee can open and edit it.
-	Without `leave_detail` a vacation or sick day is only "absent", without leave type.
+	Without `leave_detail` a vacation or sick day is only "absent", without leave type,
+	and a missing check-in does not show.
 	"""
 	leave = day.get("leave")
 	home = day.get("home_office")
@@ -44,7 +48,7 @@ def team_cell(day, own=False, leave_detail=True, hours=True):
 	if leave and status in ("On Leave", "Pending Leave", "Half Day"):
 		cell["kind"] = "sick" if leave.get("illness") else "leave"
 		cell["pending"] = leave.get("docstatus") == 0
-		cell["half_day"] = status == "Half Day"
+		cell["half_day"] = status == "Half Day" or bool(leave.get("half_day"))
 		cell["leave_type"] = leave.get("leave_type")
 		if not leave_detail:
 			cell["kind"] = "absent"
@@ -58,7 +62,8 @@ def team_cell(day, own=False, leave_detail=True, hours=True):
 	elif status in WORKED_STATUSES:
 		cell["kind"] = "work"
 	elif status in ("Missing", "Absent"):
-		cell["kind"] = "missing"
+		# A forgotten check-in is between the employee, the supervisor and HR.
+		cell["kind"] = "missing" if own or leave_detail else "open"
 	elif status == "Open":
 		cell["kind"] = "open"
 
@@ -90,11 +95,14 @@ def _hours_scope():
 
 
 @frappe.whitelist()
-def get_team_calendar(year=None, month=None, department=None):
+def get_team_calendar(year=None, month=None, department=None, months=1):
+	"""One row per employee for `months` months, starting with the given one."""
 	me = _current_employee()
 	company = frappe.db.get_value("Employee", me, "company")
 	today = getdate()
 	start, end = _month_bounds(year or today.year, month or today.month)
+	if cint(months) > 1:
+		end = min(getdate(get_last_day(add_months(start, cint(months) - 1))), add_days(start, MAX_CALENDAR_DAYS - 1))
 	detail_scope = leave_detail_scope()
 	hours_scope = _hours_scope()
 
@@ -109,6 +117,11 @@ def get_team_calendar(year=None, month=None, department=None):
 		ignore_permissions=True,
 	)
 
+	department_names = dict(
+		frappe.get_all(
+			"Department", fields=["name", "department_name"], as_list=True, ignore_permissions=True, limit=0
+		)
+	)
 	rows = []
 	for member in members:
 		days = _days_for_range(member.name, start, end)
@@ -120,6 +133,7 @@ def get_team_calendar(year=None, month=None, department=None):
 				"employee": member.name,
 				"employee_name": member.employee_name,
 				"department": member.department,
+				"department_name": department_names.get(member.department) or member.department,
 				"designation": member.designation,
 				"image": member.image,
 				"is_me": own,
@@ -130,8 +144,12 @@ def get_team_calendar(year=None, month=None, department=None):
 	return {
 		"year": start.year,
 		"month": start.month,
+		"from_date": str(start),
+		"to_date": str(end),
 		"company": company,
-		"departments": _departments(company),
+		"departments": [
+			{"value": name, "label": department_names.get(name) or name} for name in _departments(company)
+		],
 		"members": rows,
 	}
 
@@ -145,22 +163,8 @@ def clear_team_today_cache(doc=None, method=None):
 
 
 def _expected_today(employees, today):
-	"""Employees with hours in their Weekly Working Hours for today's weekday."""
-	WeeklyWorkingHours = frappe.qb.DocType("Weekly Working Hours")
-	DailyHoursDetail = frappe.qb.DocType("Daily Hours Detail")
-	rows = (
-		frappe.qb.from_(WeeklyWorkingHours)
-		.join(DailyHoursDetail)
-		.on(WeeklyWorkingHours.name == DailyHoursDetail.parent)
-		.select(WeeklyWorkingHours.employee)
-		.where(WeeklyWorkingHours.employee.isin(employees))
-		.where(WeeklyWorkingHours.docstatus == 1)
-		.where(WeeklyWorkingHours.valid_from <= today)
-		.where(WeeklyWorkingHours.valid_to >= today)
-		.where(DailyHoursDetail.day == today.strftime("%A"))
-		.where(DailyHoursDetail.hours > 0)
-	).run(pluck=True)
-	return set(rows)
+	"""Employees who work today by their Weekly Working Hours, or Monday to Friday without any."""
+	return {employee for employee in employees if not is_zero_hour_day(employee, today)}
 
 
 def _off_today(members, today):
@@ -227,7 +231,8 @@ def team_today_rows(company, today):
 		fields=["employee", "docstatus", "half_day", "half_day_date"],
 		ignore_permissions=True,
 	)
-	expected = _expected_today(employees, today)
+	# Only people with a request can be away, so only their schedule is read.
+	expected = _expected_today({row.employee for row in [*leaves, *homes]}, today)
 	off = _off_today(members, today)
 
 	away = {}

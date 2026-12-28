@@ -10,6 +10,7 @@ from hrms.hr.doctype.leave_application.leave_application import (
 )
 from hrms.hr.utils import get_holiday_dates_for_employee
 
+from hr_addon.api.employee_app import _looks_like_illness
 from hr_addon.hr_addon.leave_days import charged_leave_days, is_zero_hour_day
 
 
@@ -101,8 +102,12 @@ class HrAddonLeaveApplication(LeaveApplication):
 
 		A check-in also submits Present attendance on a normal working day. The
 		employee can still request leave for that past day; approval rewrites it
-		to On Leave. Work From Home on a day that deducts leave stays a conflict.
+		to On Leave. Work From Home on a day that deducts leave stays a conflict,
+		except for sickness: who falls ill on an approved home office day is sick.
 		"""
+		if _looks_like_illness(self.leave_type):
+			return
+
 		rows = frappe.get_all(
 			"Attendance",
 			filters={

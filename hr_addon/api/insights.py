@@ -21,7 +21,14 @@ from hr_addon.api.employee_app import (
 	_overtime_balance,
 	_workday_rows,
 )
-from hr_addon.hr_addon.leave_days import _dates, _holiday_dates, charged_leave_days, is_zero_hour_day
+from hr_addon.hr_addon.leave_days import (
+	_dates,
+	_holiday_dates,
+	charged_leave_days,
+	home_office_days,
+	is_zero_hour_day,
+)
+from hr_addon.hr_addon.time_tracking import tracks_time
 
 SPANS = ("week", "month", "year", "days30", "custom")
 # A custom range longer than this uses the year heatmap instead of one row per day.
@@ -394,26 +401,56 @@ def _leave_totals(employee, rows, start, end):
 	)
 
 
-def _home_office_totals(employee, rows, start, end):
-	if not rows:
-		return 0.0, 0.0
-	holidays = _holiday_dates(employee, start, end)
-	approved = {}
-	waiting = {}
+def _home_office_totals(employee, rows, leaves, start, end, today):
+	"""Working days in home office as (taken up to today, approved for later, waiting).
+
+	A day with approved leave is not a home office day: who fell ill was sick.
+	"""
+	approved, waiting = {}, {}
 	for row in rows:
-		overlap_start = max(getdate(row.from_date), start)
-		overlap_end = min(getdate(row.to_date), end)
-		if overlap_end < overlap_start:
+		half = getdate(row.half_day_date) if row.half_day and row.half_day_date else None
+		days = home_office_days(employee, row.from_date, row.to_date, 1 if half else 0, half)
+		(approved if cint(row.docstatus) == 1 else waiting).update(days)
+	for row in leaves:
+		if cint(row.docstatus) != 1:
 			continue
 		half = getdate(row.half_day_date) if row.half_day and row.half_day_date else None
-		bucket = approved if cint(row.docstatus) == 1 else waiting
-		for day in _dates(overlap_start, overlap_end):
-			if half and day != half:
-				continue
-			if str(day) in holidays or is_zero_hour_day(employee, day):
-				continue
-			bucket[day] = 0.5 if half else 1.0
-	return flt(sum(approved.values()), 2), flt(sum(waiting.values()), 2)
+		for day in _dates(row.from_date, row.to_date):
+			if day in approved:
+				approved[day] = min(approved[day], 0.5) if day == half else 0
+	today = getdate(today)
+	in_span = {day: share for day, share in approved.items() if start <= day <= end}
+	return (
+		flt(sum(share for day, share in in_span.items() if day <= today), 2),
+		flt(sum(share for day, share in in_span.items() if day > today), 2),
+		flt(sum(share for day, share in waiting.items() if start <= day <= end), 2),
+	)
+
+
+def count_sick_times(periods, is_working_day):
+	"""How often someone was sick. Reports with no working day between them are one sickness."""
+	times = 0
+	last = None
+	for first, end in sorted((getdate(first), getdate(end)) for first, end in periods):
+		gap = _dates(add_days(last, 1), add_days(first, -1)) if last else ()
+		if last is None or any(is_working_day(day) for day in gap):
+			times += 1
+		last = max(last, end) if last else end
+	return times
+
+
+def _sick_times(employee, leaves, start, end):
+	periods = [
+		(row.from_date, row.to_date)
+		for row in leaves
+		if cint(row.docstatus) == 1 and _looks_like_illness(row.leave_type)
+	]
+	if len(periods) < 2:
+		return len(periods)
+	holidays = _holiday_dates(employee, start, end)
+	return count_sick_times(
+		periods, lambda day: str(day) not in holidays and not is_zero_hour_day(employee, day)
+	)
 
 
 def _balances(employee, today):
@@ -470,6 +507,12 @@ def _upcoming(leaves, homes, today):
 	}
 
 
+@frappe.whitelist()
+def get_my_vacation():
+	"""Vacation days left this year, for Home. `pending` is not yet taken off `remaining`."""
+	return _sum_balances(_balances(_current_employee(), getdate()), "leave")
+
+
 def _punches(employee, start, end):
 	rows = frappe.get_all(
 		"Employee Checkin",
@@ -494,13 +537,14 @@ def get_my_insights(span="month", from_date=None, to_date=None):
 	leaves = _leave_rows(employee, start, end)
 	homes = _home_office_rows(employee, start, end)
 	sick, sick_pending, vacation_taken, vacation_pending = _leave_totals(employee, leaves, start, end)
-	home_office, home_pending = _home_office_totals(employee, homes, start, end)
+	home_office, home_planned, home_pending = _home_office_totals(employee, homes, leaves, start, end, today)
+	tracking = tracks_time(employee)
 	balances = _balances(employee, today)
 
-	punches = _punches(employee, start, end)
+	punches = _punches(employee, start, end) if tracking else {}
 	dense = uses_daily_timeline(span, start, end)
 	if not dense:
-		rows = _workday_rows(employee, start, end)
+		rows = _workday_rows(employee, start, end) if tracking else []
 		chart_days = [
 			{
 				"date": str(getdate(row.log_date)),
@@ -530,7 +574,10 @@ def get_my_insights(span="month", from_date=None, to_date=None):
 		"vacation_taken": vacation_taken,
 		"vacation_pending": vacation_pending,
 		"home_office": home_office,
+		"home_office_planned": home_planned,
 		"home_office_pending": home_pending,
+		"sick_times": _sick_times(employee, leaves, start, end),
+		"time_tracking": tracking,
 		"vacation": _sum_balances(balances, "leave"),
 		"sick_balance": _sum_balances(balances, "sick"),
 		"balances": balances,

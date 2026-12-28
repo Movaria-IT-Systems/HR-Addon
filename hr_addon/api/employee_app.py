@@ -16,6 +16,7 @@ from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetim
 
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
 from hr_addon.hr_addon.holiday_lists import holiday_list_on
+from hr_addon.hr_addon.time_tracking import tracks_time
 
 ATTENTION_STATUSES = {"Missing Checkin", "Absent", "Missing"}
 # A second punch this close to the previous one is a double tap, not a new stretch of work.
@@ -120,12 +121,19 @@ def _workday_rows(employee, start, end):
 
 
 @frappe.whitelist()
+def get_my_setup():
+	"""What the HR app shows this employee. Read once when the app starts."""
+	return {"time_tracking": tracks_time(_current_employee())}
+
+
+@frappe.whitelist()
 def get_my_hours_summary():
 	employee = _current_employee()
 	today = getdate()
 	year_start = getdate(f"{today.year}-01-01")
 	rows = _workday_rows(employee, year_start, today)
 	summary = summarize_hours(rows, today)
+	summary["time_tracking"] = tracks_time(employee)
 	summary["month"] = today.month
 	summary["year"] = today.year
 	summary["missing_days"] = _missing_day_count(employee, getdate(f"{today.year}-{today.month:02d}-01"), today)
@@ -262,7 +270,11 @@ def _leave_on(rows, log_date):
 	return None
 
 
-def _leave_payload(row):
+def _is_half_day(row, log_date):
+	return bool(row.half_day and (not row.half_day_date or getdate(row.half_day_date) == getdate(log_date)))
+
+
+def _leave_payload(row, log_date):
 	if not row:
 		return None
 	return {
@@ -271,6 +283,7 @@ def _leave_payload(row):
 		"status": row.status,
 		"docstatus": row.docstatus,
 		"illness": _looks_like_illness(row.leave_type),
+		"half_day": _is_half_day(row, log_date),
 	}
 
 
@@ -332,14 +345,55 @@ def schedule_kind(default):
 	return "work" if flt(default.hours) > 0 else "free"
 
 
+def in_standard_week(day):
+	"""Monday to Friday: the working days of an employee without Weekly Working Hours."""
+	return getdate(day).weekday() < 5
+
+
+def _weekly_hours(employee, start, end):
+	"""Submitted Weekly Working Hours that touch the range, the newest first, each with its rows by weekday."""
+	parents = frappe.get_all(
+		"Weekly Working Hours",
+		filters={"employee": employee, "docstatus": 1, "valid_from": ["<=", end], "valid_to": [">=", start]},
+		fields=["name", "valid_from", "valid_to", "set_target_hours_to_zero_when_date_is_holiday"],
+		order_by="valid_from desc, creation desc",
+		ignore_permissions=True,
+	)
+	if not parents:
+		return []
+	rows = frappe.get_all(
+		"Daily Hours Detail",
+		filters={"parent": ["in", [parent.name for parent in parents]], "parenttype": "Weekly Working Hours"},
+		fields=["parent", "day", "hours"],
+		ignore_permissions=True,
+	)
+	for parent in parents:
+		parent.days = {row.day: row for row in rows if row.parent == parent.name}
+	return parents
+
+
+def _holidays_between(employee, start, end):
+	from hrms.hr.utils import get_holidays_for_employee
+
+	rows = get_holidays_for_employee(employee, start, end, raise_exception=False) or []
+	return {getdate(row.holiday_date) for row in rows}
+
+
 def _days_for_range(employee, start, end):
+	"""One row per date, from the Workday or, without one, from the weekly hours, holidays and requests.
+
+	Without time tracking no day is missing a check-in, and no hours are shown.
+	"""
 	today = getdate()
+	tracking = tracks_time(employee)
 	joining_date, relieving_date = frappe.get_cached_value(
 		"Employee", employee, ["date_of_joining", "relieving_date"]
 	)
 	workdays = {getdate(row.log_date): row for row in _workday_rows(employee, start, end)}
 	leaves = _leave_rows(employee, start, end)
 	home_office = _home_office_rows(employee, start, end)
+	weekly_hours = _weekly_hours(employee, start, end)
+	holidays = _holidays_between(employee, start, end)
 	days = []
 	current = getdate(start)
 	last = getdate(end)
@@ -353,14 +407,19 @@ def _days_for_range(employee, start, end):
 			current = add_days(current, 1)
 			continue
 
-		default = get_employee_default_work_hour(employee, current, skip_workday_if_no_weekly_hours=1)
-		holiday = _is_holiday(employee, current)
+		plan = next(
+			(row for row in weekly_hours if getdate(row.valid_from) <= current <= getdate(row.valid_to)), None
+		)
+		default = plan.days.get(current.strftime("%A")) if plan else None
+		holiday = current in holidays
 		leave = _leave_on(leaves, current)
-		row = workdays.get(current)
+		row = workdays.get(current) if tracking else None
 		schedule = schedule_kind(default)
-		expected = schedule == "work"
-		target = flt(default.hours, 2) if default else 0
-		if holiday and default and default.set_target_hours_to_zero_when_date_is_holiday:
+		# Without weekly hours the employee works Monday to Friday, so requests show.
+		# No hours are expected on those days, so none of them is missing a check-in.
+		expected = schedule == "work" if plan else in_standard_week(current)
+		target = flt(default.hours, 2) if default and tracking else 0
+		if holiday and plan and plan.set_target_hours_to_zero_when_date_is_holiday:
 			target = 0
 
 		if row:
@@ -384,10 +443,16 @@ def _days_for_range(employee, start, end):
 				item["status"], item["needs_attention"] = describe_empty_day(
 					current, today, expected, holiday, leave.docstatus
 				)
+				if item["status"] == "On Leave" and _is_half_day(leave, current):
+					item["status"] = "Half Day"
 		else:
 			status, needs_attention = describe_empty_day(
 				current, today, expected, holiday, leave.docstatus if leave else None
 			)
+			if status == "Missing" and not (tracking and plan):
+				status, needs_attention = "Open", False
+			if status == "On Leave" and _is_half_day(leave, current):
+				status = "Half Day"
 			item = {
 				"date": str(current),
 				"workday": None,
@@ -401,7 +466,7 @@ def _days_for_range(employee, start, end):
 			}
 
 		item["schedule"] = schedule
-		item["leave"] = _leave_payload(leave)
+		item["leave"] = _leave_payload(leave, current)
 		# A request spanning a weekend only marks the days that were worked or expected.
 		home = _leave_on(home_office, current)
 		worked = bool(item["first_checkin"])
@@ -1100,6 +1165,11 @@ def get_my_day(date):
 CLOCK_SKEW = timedelta(minutes=2)
 
 
+def _assert_tracks_time(employee):
+	if not tracks_time(employee):
+		frappe.throw(_("Time tracking is off for you. Ask HR if that looks wrong."), frappe.PermissionError)
+
+
 def _validated_log(log_type, time):
 	log_type = (log_type or "").strip().upper()
 	if log_type not in ("IN", "OUT"):
@@ -1154,6 +1224,7 @@ def save_my_checkin(log_type, time, name=None, latitude=None, longitude=None):
 	Frappe's own lock does not block the correction; the Workday sync links it again.
 	"""
 	employee = _current_employee()
+	_assert_tracks_time(employee)
 	log_type, timestamp = _validated_log(log_type, time)
 	joining_date = frappe.db.get_value("Employee", employee, "date_of_joining")
 	if joining_date and getdate(timestamp) < getdate(joining_date):
@@ -1213,6 +1284,7 @@ def delete_my_checkin(name):
 	from hr_addon.events.employee_checkin import SYNC_FLAG, sync_workday
 
 	employee = _current_employee()
+	_assert_tracks_time(employee)
 	if not name or not frappe.db.exists("Employee Checkin", name):
 		frappe.throw(_("Check-in not found."))
 
