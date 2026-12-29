@@ -14,6 +14,22 @@ from hr_addon.hr_addon.doctype.workday.workday import create_background_job_for_
 from math import inf
 
 
+OUTLOOK_TIMES = ("outlook_morning_start", "outlook_midday", "outlook_afternoon_end")
+# A change of one of these can change what belongs in the calendars.
+OUTLOOK_FIELDS = (
+	"outlook_enabled",
+	"outlook_site",
+	"outlook_start_date",
+	"outlook_home_office",
+	"outlook_vacation_type",
+	"outlook_time_zone",
+	"outlook_tenant_id",
+	"outlook_client_id",
+	"outlook_client_secret",
+	*OUTLOOK_TIMES,
+)
+
+
 class HRAddonSettings(Document):
 	def before_save(self):
 		# remove the old ics file
@@ -35,11 +51,60 @@ class HRAddonSettings(Document):
 		self.create_background_job_if_not_exists()
 		self.validate_minimum_break_rules()
 		self.validate_ics_export()
+		self.validate_outlook()
 
 	def on_update(self):
+		self.sync_outlook()
 		from hr_addon.hr_addon.hrms_overtime import sync_hrms_overtime_switches
 
 		sync_hrms_overtime_switches()
+
+	def validate_outlook(self):
+		from hr_addon.api.employee_app import _looks_like_illness
+		from hr_addon.outlook.config import read_config
+
+		# New code can run before the migration has added the fields.
+		if not self.meta.has_field("outlook_enabled"):
+			return
+		if self.outlook_vacation_type and _looks_like_illness(self.outlook_vacation_type):
+			frappe.throw(_("Choose the leave type for vacation. Sick leave must not be named in Outlook."))
+		if self.outlook_enabled and self.outlook_site and self.outlook_site != frappe.local.site:
+			# A copy of another site. Saving something else must not start writing to real calendars.
+			self.outlook_enabled = 0
+			frappe.msgprint(
+				_("Outlook was turned on for the site {0}, so it is off here.").format(self.outlook_site)
+			)
+		self.outlook_site = frappe.local.site if self.outlook_enabled else None
+		if not self.outlook_enabled:
+			return
+		secret = self.outlook_client_secret
+		# Saving replaces a new secret by asterisks before on_update can compare it.
+		self.flags.outlook_secret_changed = bool(secret) and not self.is_dummy_password(secret)
+		if not (
+			self.outlook_start_date
+			and self.outlook_vacation_type
+			and self.outlook_tenant_id
+			and self.outlook_client_id
+			and (secret or self.get_password("outlook_client_secret", raise_exception=False))
+		):
+			frappe.throw(
+				_(
+					"Outlook needs a start date, the vacation leave type, the tenant ID, the client ID and the client secret."
+				)
+			)
+		config = read_config(self)
+		if not config.morning_start < config.midday < config.afternoon_end:
+			frappe.throw(_("The half days for Outlook must be in order: morning start, midday, afternoon end."))
+
+	def sync_outlook(self):
+		if not self.get("outlook_enabled"):
+			return
+		before = self.get_doc_before_save()
+		if self.flags.outlook_secret_changed:
+			before = None
+		if before and all(before.get(field) == self.get(field) for field in OUTLOOK_FIELDS):
+			return
+		frappe.enqueue("hr_addon.outlook.sync.sync_all", enqueue_after_commit=True)
 
 	def validate_ics_export(self):
 		if self.ics_folder_path and is_public_path(self.ics_folder_path):

@@ -15,6 +15,7 @@ from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate
 from hr_addon.api.employee_app import _current_employee, _looks_like_illness
 
 KINDS = {"leave": "Leave Application", "home_office": "Attendance Request"}
+HALF_DAY_PARTS = ("Morning", "Afternoon")
 
 
 def _doctype(kind):
@@ -46,6 +47,7 @@ def request_payload(doc):
 		"to_date": str(doc.to_date),
 		"half_day": cint(doc.half_day),
 		"half_day_date": str(doc.half_day_date) if doc.half_day_date else None,
+		"half_day_part": doc.get("custom_half_day_part") or None,
 		"docstatus": doc.docstatus,
 		"editable": doc.docstatus == 0,
 	}
@@ -312,7 +314,7 @@ def split_by_allocation(employee, leave_type, from_date, to_date):
 
 
 @frappe.whitelist(methods=["POST"])
-def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, half_day_date=None, note=None, name=None):
+def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, half_day_date=None, note=None, name=None, half_day_part=None):
 	from hr_addon.hr_addon.leave_days import charged_leave_days
 
 	employee = _current_employee()
@@ -320,6 +322,10 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	from_date = getdate(from_date)
 	to_date = getdate(to_date or from_date)
 	half_day = cint(half_day)
+	if half_day and not half_day_part and name:
+		# An app that was loaded before the choice existed does not send it. Keep what is stored.
+		half_day_part = _own_draft(doctype, name, employee).get("custom_half_day_part")
+	half_day_part = half_day_part if half_day and half_day_part in HALF_DAY_PARTS else None
 
 	if kind == "leave":
 		if not leave_type:
@@ -342,7 +348,7 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 			if charged_leave_days(employee, leave_type, period[0], period[1], bool(period[2]), period[2]) > 0
 		] or periods[:1]
 		saved = [
-			_save_leave(employee, leave_type, *period, note, name if index == 0 else None)
+			_save_leave(employee, leave_type, *period, note, name if index == 0 else None, half_day_part)
 			for index, period in enumerate(charged)
 		]
 		return {**request_payload(saved[0]), "parts": len(saved)}
@@ -358,6 +364,7 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	doc.to_date = to_date
 	doc.half_day = half_day
 	doc.half_day_date = getdate(half_day_date or from_date) if half_day else None
+	doc.custom_half_day_part = half_day_part
 
 	doc.reason = "Work From Home"
 	doc.explanation = note or ""
@@ -365,7 +372,7 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	return {**request_payload(doc), "parts": 1}
 
 
-def _save_leave(employee, leave_type, from_date, to_date, half_day_date, note, name=None):
+def _save_leave(employee, leave_type, from_date, to_date, half_day_date, note, name=None, half_day_part=None):
 	from hrms.hr.doctype.leave_application.leave_application import get_leave_approver
 
 	if name:
@@ -378,6 +385,7 @@ def _save_leave(employee, leave_type, from_date, to_date, half_day_date, note, n
 	doc.to_date = to_date
 	doc.half_day = 1 if half_day_date else 0
 	doc.half_day_date = half_day_date
+	doc.custom_half_day_part = half_day_part if half_day_date else None
 	doc.leave_type = leave_type
 	doc.description = note or ""
 	if not doc.leave_approver:
