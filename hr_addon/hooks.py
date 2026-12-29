@@ -1,4 +1,5 @@
 from . import __version__ as app_version
+from .permissions import DOCUMENTS as _EMPLOYEE_DOCUMENTS
 
 app_name = "hr_addon"
 app_title = "HR Addon"
@@ -12,10 +13,12 @@ app_license = "MIT"
 after_install = [
 	"hr_addon.hr_addon.doctype.workday.workday.create_background_job_for_workday_generation_after_install",
 	"hr_addon.hr_addon.hrms_overtime.sync_hrms_overtime_switches",
+	"hr_addon.permissions.restrict_reports",
 ]
 after_migrate = [
 	"hr_addon.hr_addon.doctype.workday.workday.create_background_job_for_workday_generation_after_install",
 	"hr_addon.hr_addon.hrms_overtime.sync_hrms_overtime_switches",
+	"hr_addon.permissions.restrict_reports",
 ]
 
 fixtures = [
@@ -81,19 +84,15 @@ doc_events = {
 	},
 }
 
-# Outside HR: only the own records and those of the people whose leave the user approves.
+# Outside HR, a user sees their own records and those they approve. The rules are in permissions.py.
 permission_query_conditions = {
 	"Employee": "hr_addon.permissions.employee_query",
-	"Leave Application": "hr_addon.permissions.employee_document_query",
-	"Attendance Request": "hr_addon.permissions.employee_document_query",
-	"Attendance": "hr_addon.permissions.employee_document_query",
+	**dict.fromkeys(_EMPLOYEE_DOCUMENTS, "hr_addon.permissions.employee_document_query"),
 }
 
 has_permission = {
 	"Employee": "hr_addon.permissions.has_employee_permission",
-	"Leave Application": "hr_addon.permissions.has_employee_document_permission",
-	"Attendance Request": "hr_addon.permissions.has_employee_document_permission",
-	"Attendance": "hr_addon.permissions.has_employee_document_permission",
+	**dict.fromkeys(_EMPLOYEE_DOCUMENTS, "hr_addon.permissions.has_employee_document_permission"),
 }
 
 scheduler_events = {
