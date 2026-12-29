@@ -81,6 +81,21 @@ doc_events = {
 	},
 }
 
+# Outside HR: only the own records and those of the people whose leave the user approves.
+permission_query_conditions = {
+	"Employee": "hr_addon.permissions.employee_query",
+	"Leave Application": "hr_addon.permissions.employee_document_query",
+	"Attendance Request": "hr_addon.permissions.employee_document_query",
+	"Attendance": "hr_addon.permissions.employee_document_query",
+}
+
+has_permission = {
+	"Employee": "hr_addon.permissions.has_employee_permission",
+	"Leave Application": "hr_addon.permissions.has_employee_document_permission",
+	"Attendance Request": "hr_addon.permissions.has_employee_document_permission",
+	"Attendance": "hr_addon.permissions.has_employee_document_permission",
+}
+
 scheduler_events = {
 	"yearly": [
 		"hr_addon.hr_addon.doctype.weekly_working_hours.weekly_working_hours.set_from_to_dates",
