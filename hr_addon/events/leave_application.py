@@ -18,6 +18,10 @@ def validate_leave_application(doc, method=None):
 	if frappe.flags.get("skip_overtime_leave_validation"):
 		return
 
+	# A request can always be rejected, whatever is left on the overtime ledger.
+	if doc.status in ("Rejected", "Cancelled"):
+		return
+
 	if not is_overtime_ledger_enabled():
 		return
 
@@ -109,7 +113,10 @@ def reduce_overtime_on_leave_submit(doc, method=None):
 
 
 def _cancel_attendance_for_ot_leave_period(doc):
-	"""Cancel submitted Attendance for each Workday in the leave period (reverses OLE on Attendance)."""
+	"""Cancel submitted Attendance of this leave for each Workday in the period (reverses OLE on Attendance).
+
+	The other half of the day, or the hours worked, may have been restored already and stay.
+	"""
 	d = getdate(doc.from_date)
 	end = getdate(doc.to_date)
 	cancelled_count = 0
@@ -121,7 +128,9 @@ def _cancel_attendance_for_ot_leave_period(doc):
 		)
 		if wn:
 			att_name = frappe.db.get_value("Workday", wn, "attendance")
-			if att_name and frappe.db.get_value("Attendance", att_name, "docstatus") == 1:
+			if att_name and frappe.db.exists(
+				"Attendance", {"name": att_name, "docstatus": 1, "leave_application": doc.name}
+			):
 				try:
 					frappe.get_doc("Attendance", att_name).cancel()
 					cancelled_count += 1

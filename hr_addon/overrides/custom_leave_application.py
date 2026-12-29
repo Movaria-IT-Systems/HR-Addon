@@ -5,13 +5,24 @@ from frappe.utils import cint, flt, formatdate, get_link_to_form, getdate
 from hrms.hr.doctype.leave_application.leave_application import (
 	AttendanceAlreadyMarkedError,
 	LeaveApplication,
+	OverlapError,
 	get_leave_balance_on,
 	is_lwp,
 )
 from hrms.hr.utils import get_holiday_dates_for_employee
 
+from hr_addon.api.access import is_hr
 from hr_addon.api.employee_app import _looks_like_illness
 from hr_addon.hr_addon.leave_days import charged_leave_days, is_zero_hour_day
+from hr_addon.hr_addon.planned_days import (
+	approved_leave,
+	dates_text,
+	planned_home_office,
+	refresh_workdays,
+	restore_leave_attendance,
+	restore_requested_attendance,
+	waiting_vacation,
+)
 
 
 class HrAddonLeaveApplication(LeaveApplication):
@@ -61,7 +72,7 @@ class HrAddonLeaveApplication(LeaveApplication):
 
 		for existing in frappe.db.sql(
 			"""
-			select name, leave_type, from_date, to_date, half_day, half_day_date, total_leave_days
+			select name, leave_type, from_date, to_date, half_day, half_day_date, total_leave_days, status
 			from `tabLeave Application`
 			where employee = %(employee)s and docstatus < 2 and status in ('Open', 'Approved')
 			and to_date >= %(from_date)s and from_date <= %(to_date)s
@@ -76,6 +87,18 @@ class HrAddonLeaveApplication(LeaveApplication):
 			as_dict=True,
 		):
 			if self._shares_charged_day(existing):
+				if (
+					existing.status == "Approved"
+					and _looks_like_illness(self.leave_type)
+					and not _looks_like_illness(existing.leave_type)
+					and frappe.db.get_value("Employee", self.employee, "user_id") == frappe.session.user
+				):
+					frappe.throw(
+						_(
+							"You have approved vacation from {0} to {1}. Tell HR that you are sick: they change the vacation, so you get the days back."
+						).format(formatdate(existing.from_date), formatdate(existing.to_date)),
+						OverlapError,
+					)
 				self.throw_overlap_error(existing)
 
 	def _shares_charged_day(self, other):
@@ -102,46 +125,80 @@ class HrAddonLeaveApplication(LeaveApplication):
 
 		A check-in also submits Present attendance on a normal working day. The
 		employee can still request leave for that past day; approval rewrites it
-		to On Leave. Work From Home on a day that deducts leave stays a conflict,
-		except for sickness: who falls ill on an approved home office day is sick.
+		to On Leave. Home office on a day that deducts leave is a conflict, with or
+		without check-ins, except for sickness: who falls ill on an approved home
+		office day is sick.
 		"""
-		if _looks_like_illness(self.leave_type):
+		if self.status == "Rejected" or _looks_like_illness(self.leave_type):
 			return
 
-		rows = frappe.get_all(
-			"Attendance",
-			filters={
-				"employee": self.employee,
-				"attendance_date": ("between", [self.from_date, self.to_date]),
-				"status": ("in", ["Present", "Work From Home"]),
-				"docstatus": 1,
-				"half_day_status": ("!=", "Absent"),
-			},
-			fields=["name", "attendance_date", "status"],
-			order_by="attendance_date",
-		)
-		blocking = [
-			row
-			for row in rows
-			if row.status == "Work From Home" and self._date_charges_leave(row.attendance_date)
-		]
-		if not blocking:
-			return
+		period = (self.employee, self.from_date, self.to_date)
+		leave = approved_leave(*period, exclude=self.name)
+		approved = planned_home_office(*period)
+		days = self._home_office_conflicts(approved, leave)
+		by_hand = self._marked_by_hand()
+		if days or by_hand:
+			if not is_hr():
+				text = _("Home office is already approved for {0}. Ask HR to cancel it first.")
+			elif days:
+				text = _("Home office is already approved for {0}. Cancel the Attendance Request of {1} first.")
+			else:
+				text = _("Home office is already marked for {0}. Cancel the Attendance of {1} first.")
+			frappe.throw(
+				text.format(dates_text(days | by_hand), self.employee_name or self.employee),
+				AttendanceAlreadyMarkedError,
+			)
 
-		frappe.throw(
-			_("Attendance for employee {0} is already marked for the following dates: {1}").format(
-				self.employee,
-				(
-					"<br><ul><li>"
-					+ "</li><li>".join(
-						get_link_to_form("Attendance", row.name, label=formatdate(row.attendance_date))
-						for row in blocking
-					)
-					+ "</li></ul>"
+		# The approver decides between two waiting requests, so they stop only the employee.
+		if self.docstatus != 0:
+			return
+		for day, part in waiting_vacation(*period, exclude=self.name).items():
+			leave[day] = leave.get(day, 0) + part
+		days = self._home_office_conflicts(approved, leave)
+		if days:
+			frappe.throw(
+				_("Vacation is already requested for {0}. Change or withdraw it first.").format(
+					dates_text(days)
 				),
-			),
-			AttendanceAlreadyMarkedError,
+				AttendanceAlreadyMarkedError,
+			)
+		days = self._home_office_conflicts(planned_home_office(*period, waiting=True), leave)
+		if days:
+			frappe.throw(
+				_("Home office is already planned for {0}. Change or withdraw it first.").format(
+					dates_text(days)
+				),
+				AttendanceAlreadyMarkedError,
+			)
+
+	def _home_office_conflicts(self, home_office, leave):
+		return {
+			day
+			for day, part in home_office.items()
+			if part + leave.get(day, 0) + self._leave_part(day) > 1 and self._date_charges_leave(day)
+		}
+
+	def _marked_by_hand(self):
+		"""HR can also mark a home office day in Attendance, without a request."""
+		days = (
+			getdate(day)
+			for day in frappe.get_all(
+				"Attendance",
+				filters={
+					"employee": self.employee,
+					"attendance_date": ("between", [self.from_date, self.to_date]),
+					"status": "Work From Home",
+					"docstatus": 1,
+					"attendance_request": ("is", "not set"),
+				},
+				pluck="attendance_date",
+			)
 		)
+		return {day for day in days if self._date_charges_leave(day)}
+
+	def _leave_part(self, day):
+		half = self.half_day and self.half_day_date and getdate(self.half_day_date) == getdate(day)
+		return 0.5 if half else 1.0
 
 	def _date_charges_leave(self, day):
 		return (
@@ -213,57 +270,22 @@ class HrAddonLeaveApplication(LeaveApplication):
 	def on_submit(self):
 		super().on_submit()
 		if self.status == "Approved":
-			self._refresh_covered_workdays()
+			# Approving does not otherwise rebuild a Workday that exists, so a day with check-ins
+			# would stay Present and hide the leave.
+			refresh_workdays(self.employee, self.from_date, self.to_date)
 
 	def on_cancel(self):
 		super().on_cancel()
-		self._restore_home_office_attendance()
-		self._refresh_covered_workdays()
+		# Cancelling the leave cancelled the Attendance of its days. What else was approved applies again.
+		restore_requested_attendance(self.employee, self.from_date, self.to_date)
+		restore_leave_attendance(self.employee, self.from_date, self.to_date)
+		refresh_workdays(self.employee, self.from_date, self.to_date)
 
 	def create_or_update_attendance(self, attendance_name, date):
 		"""A sick day replaces home office. Cancelling that home office must not cancel the sick day."""
 		super().create_or_update_attendance(attendance_name, date)
 		if attendance_name and frappe.db.get_value("Attendance", attendance_name, "status") == "On Leave":
 			frappe.db.set_value("Attendance", attendance_name, "attendance_request", None)
-
-	def _restore_home_office_attendance(self):
-		"""Cancelling the leave cancelled the day's Attendance. Home office approved for it applies again."""
-		for name in frappe.get_all(
-			"Attendance Request",
-			filters={
-				"employee": self.employee,
-				"docstatus": 1,
-				"reason": "Work From Home",
-				"from_date": ["<=", self.to_date],
-				"to_date": [">=", self.from_date],
-			},
-			pluck="name",
-		):
-			request = frappe.get_doc("Attendance Request", name)
-			first = max(getdate(self.from_date), getdate(request.from_date))
-			last = min(getdate(self.to_date), getdate(request.to_date))
-			for dt in daterange(first, last):
-				if frappe.db.exists(
-					"Attendance", {"employee": self.employee, "attendance_date": dt, "docstatus": ["<", 2]}
-				):
-					continue
-				if request.should_mark_attendance(dt):
-					request.create_or_update_attendance(dt)
-
-	def _refresh_covered_workdays(self):
-		"""Recompute each Workday in the leave range so punches and leave agree.
-
-		Approving leave does not otherwise rebuild a Workday that already exists,
-		so a day with check-ins would stay Present and hide the leave.
-		"""
-		for dt in daterange(getdate(self.from_date), getdate(self.to_date)):
-			name = frappe.db.get_value(
-				"Workday", {"employee": self.employee, "log_date": dt}, "name"
-			)
-			if name:
-				workday = frappe.get_doc("Workday", name)
-				workday.flags.ignore_permissions = True
-				workday.save()
 
 	def update_attendance(self):
 		if self.status != "Approved":

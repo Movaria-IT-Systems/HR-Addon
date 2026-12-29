@@ -15,6 +15,8 @@ from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate
 from hr_addon.api.employee_app import _current_employee, _looks_like_illness
 
 KINDS = {"leave": "Leave Application", "home_office": "Attendance Request"}
+# An Attendance Request has no status of its own.
+HOME_OFFICE_STATUS = {0: "Open", 1: "Approved", 2: "Cancelled"}
 
 
 def _doctype(kind):
@@ -61,7 +63,7 @@ def request_payload(doc):
 			}
 		)
 	else:
-		payload.update({"status": "Approved" if doc.docstatus == 1 else "Open", "note": doc.explanation or ""})
+		payload.update({"status": HOME_OFFICE_STATUS[doc.docstatus], "note": doc.explanation or ""})
 	return payload
 
 
@@ -141,7 +143,7 @@ def get_my_requests():
 				"calendar_days": date_diff(row.to_date, row.from_date) + 1,
 				"half_day": bool(row.half_day),
 				"note": row.explanation or "",
-				"status": "Approved" if row.docstatus == 1 else "Open",
+				"status": HOME_OFFICE_STATUS[row.docstatus],
 				"docstatus": row.docstatus,
 				"editable": row.docstatus == 0,
 			}

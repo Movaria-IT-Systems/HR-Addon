@@ -83,12 +83,14 @@ def charged_leave_days(employee, leave_type, from_date, to_date, half_day=0, hal
 	return flt(total)
 
 
-def home_office_days(employee, from_date, to_date, half_day=0, half_day_date=None):
+def home_office_days(
+	employee, from_date, to_date, half_day=0, half_day_date=None, include_holidays=False
+):
 	"""{date: 1.0 or 0.5} of the working days in a home office request.
 
 	Only `half_day_date` is a half day, the other days of the request are full days.
 	"""
-	holidays = _holiday_dates(employee, from_date, to_date)
+	holidays = set() if include_holidays else _holiday_dates(employee, from_date, to_date)
 	half = getdate(half_day_date or from_date) if cint(half_day) else None
 	is_zero = zero_hour_test(employee, from_date, to_date)
 	return {

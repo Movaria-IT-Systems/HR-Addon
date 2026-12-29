@@ -39,6 +39,19 @@ def get_effective_ole_target_hours(target_hours, employee=None, log_date=None):
 	return target / 2 if target > 0 else target
 
 
+def _is_half_day_holiday(log_date):
+	from hr_addon.hr_addon.doctype.workday.workday import is_half_day_holiday
+
+	return bool(is_half_day_holiday(log_date))
+
+
+def _weekly_hours_of(employee, log_date):
+	from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
+
+	row = get_employee_default_work_hour(employee, log_date, skip_workday_if_no_weekly_hours=True)
+	return flt(row.hours) if row else 0
+
+
 def get_ole_hour_variance_for_attendance(
 	status=None,
 	leave_type=None,
@@ -73,6 +86,7 @@ def get_ole_hour_variance_for_attendance(
 				"from_date": ("<=", log_date),
 				"to_date": (">=", log_date),
 				"docstatus": 1,
+				"status": "Approved",
 			},
 		)
 		if la:
@@ -81,6 +95,9 @@ def get_ole_hour_variance_for_attendance(
 		"Leave Type", lt, "custom_is_deducted_from_overtime_ledger"
 	):
 		return standard
+	if log_date and employee and _is_half_day_holiday(log_date):
+		# The day only has half of its hours. The leave takes all of them, so nothing is left to work.
+		return actual - _weekly_hours_of(employee, log_date) / 2
 	hv = flt(custom_hour_variance) if custom_hour_variance is not None else standard
 	return -(flt(target) - hv)
 
