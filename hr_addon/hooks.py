@@ -1,4 +1,5 @@
 from . import __version__ as app_version
+from .permissions import DOCUMENTS as _EMPLOYEE_DOCUMENTS
 
 app_name = "hr_addon"
 app_title = "HR Addon"
@@ -12,10 +13,12 @@ app_license = "MIT"
 after_install = [
 	"hr_addon.hr_addon.doctype.workday.workday.create_background_job_for_workday_generation_after_install",
 	"hr_addon.hr_addon.hrms_overtime.sync_hrms_overtime_switches",
+	"hr_addon.permissions.restrict_reports",
 ]
 after_migrate = [
 	"hr_addon.hr_addon.doctype.workday.workday.create_background_job_for_workday_generation_after_install",
 	"hr_addon.hr_addon.hrms_overtime.sync_hrms_overtime_switches",
+	"hr_addon.permissions.restrict_reports",
 ]
 
 fixtures = [
@@ -55,6 +58,7 @@ doc_events = {
 		"on_change": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
 			"hr_addon.api.team_calendar.clear_team_today_cache",
+			"hr_addon.outlook.sync.on_request_change",
 		],
 		"on_cancel": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
@@ -64,7 +68,10 @@ doc_events = {
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Attendance Request": {
-		"on_change": "hr_addon.api.team_calendar.clear_team_today_cache",
+		"on_change": [
+			"hr_addon.api.team_calendar.clear_team_today_cache",
+			"hr_addon.outlook.sync.on_request_change",
+		],
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Employee Checkin": {
@@ -85,19 +92,15 @@ doc_events = {
 	},
 }
 
-# Outside HR: only the own records and those of the people whose leave the user approves.
+# Outside HR, a user sees their own records and those they approve. The rules are in permissions.py.
 permission_query_conditions = {
 	"Employee": "hr_addon.permissions.employee_query",
-	"Leave Application": "hr_addon.permissions.employee_document_query",
-	"Attendance Request": "hr_addon.permissions.employee_document_query",
-	"Attendance": "hr_addon.permissions.employee_document_query",
+	**dict.fromkeys(_EMPLOYEE_DOCUMENTS, "hr_addon.permissions.employee_document_query"),
 }
 
 has_permission = {
 	"Employee": "hr_addon.permissions.has_employee_permission",
-	"Leave Application": "hr_addon.permissions.has_employee_document_permission",
-	"Attendance Request": "hr_addon.permissions.has_employee_document_permission",
-	"Attendance": "hr_addon.permissions.has_employee_document_permission",
+	**dict.fromkeys(_EMPLOYEE_DOCUMENTS, "hr_addon.permissions.has_employee_document_permission"),
 }
 
 scheduler_events = {
@@ -107,7 +110,11 @@ scheduler_events = {
 	"daily": [
 		"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.send_work_anniversary_notification",
 		"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.repost_all_overtime_ledger_entries",
-	]
+		"hr_addon.outlook.sync.sync_all",
+	],
+	"hourly": [
+		"hr_addon.outlook.sync.retry_failed",
+	],
 }
 
 override_doctype_class = {
