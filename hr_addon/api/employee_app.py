@@ -232,6 +232,16 @@ def describe_empty_day(current, today, is_workday, is_holiday, leave_docstatus=N
 	return "Open", False
 
 
+def _target_without_workday(status, target, half_day_holiday=False):
+	"""The hours a day asks for before its Workday exists. Approved leave takes them away.
+
+	24 and 31 December only have half of the hours, and half a day of leave takes those.
+	"""
+	if status in ("Off", "Holiday", "On Leave") or (half_day_holiday and status == "Half Day"):
+		return 0
+	return flt(target / 2, 2) if half_day_holiday or status == "Half Day" else target
+
+
 def _looks_like_illness(leave_type):
 	text = (leave_type or "").lower()
 	return any(word in text for word in ("sick", "illness", "krank", "maladie", "medical"))
@@ -257,6 +267,8 @@ def _leave_rows(employee, start, end):
 			"half_day",
 			"half_day_date",
 		],
+		# Where an approved and a waiting half share a day, the approved one tells the hours.
+		order_by="docstatus desc, from_date desc",
 		ignore_permissions=True,
 		limit_page_length=200,
 	)
@@ -272,6 +284,17 @@ def _leave_on(rows, log_date):
 
 def _is_half_day(row, log_date):
 	return bool(row.half_day and (not row.half_day_date or getdate(row.half_day_date) == getdate(log_date)))
+
+
+def _is_half_leave_day(rows, log_date):
+	"""False when the approved leave of the day adds up to the whole day, as two halves do."""
+	log_date = getdate(log_date)
+	covering = [
+		row
+		for row in rows
+		if row.docstatus == 1 and getdate(row.from_date) <= log_date <= getdate(row.to_date)
+	]
+	return len(covering) == 1 and _is_half_day(covering[0], log_date)
 
 
 def _leave_payload(row, log_date):
@@ -394,6 +417,15 @@ def _days_for_range(employee, start, end):
 	home_office = _home_office_rows(employee, start, end)
 	weekly_hours = _weekly_hours(employee, start, end)
 	holidays = _holidays_between(employee, start, end)
+	half_day_holidays = {
+		getdate(day)
+		for day in frappe.get_all(
+			"Half Day Holidays",
+			filters={"parent": "HR Addon Settings", "holiday_date": ["between", [start, end]]},
+			pluck="holiday_date",
+			ignore_permissions=True,
+		)
+	}
 	days = []
 	current = getdate(start)
 	last = getdate(end)
@@ -443,7 +475,7 @@ def _days_for_range(employee, start, end):
 				item["status"], item["needs_attention"] = describe_empty_day(
 					current, today, expected, holiday, leave.docstatus
 				)
-				if item["status"] == "On Leave" and _is_half_day(leave, current):
+				if item["status"] == "On Leave" and _is_half_leave_day(leaves, current):
 					item["status"] = "Half Day"
 		else:
 			status, needs_attention = describe_empty_day(
@@ -451,13 +483,13 @@ def _days_for_range(employee, start, end):
 			)
 			if status == "Missing" and not (tracking and plan):
 				status, needs_attention = "Open", False
-			if status == "On Leave" and _is_half_day(leave, current):
+			if status == "On Leave" and _is_half_leave_day(leaves, current):
 				status = "Half Day"
 			item = {
 				"date": str(current),
 				"workday": None,
 				"status": status,
-				"target_hours": 0 if status in ("Off", "Holiday") else target,
+				"target_hours": _target_without_workday(status, target, current in half_day_holidays),
 				"actual_working_hours": 0,
 				"hours_worked": 0,
 				"first_checkin": "",

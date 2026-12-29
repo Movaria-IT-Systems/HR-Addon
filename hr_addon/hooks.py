@@ -45,6 +45,10 @@ required_apps = ["hrms"]
 doc_events = {
 	"Employee": {
 		"validate": "hr_addon.hr_addon.time_tracking.only_hr_changes_time_tracking",
+		"on_update": "hr_addon.events.employee.on_employee_update",
+	},
+	"Department": {
+		"on_update": "hr_addon.events.employee.on_department_update",
 	},
 	"Timesheet": {
 		"before_validate": "hr_addon.api.project_time.keep_project_hours_internal",
@@ -115,4 +119,5 @@ scheduler_events = {
 
 override_doctype_class = {
 	"Leave Application": "hr_addon.overrides.custom_leave_application.HrAddonLeaveApplication",
+	"Attendance Request": "hr_addon.overrides.custom_attendance_request.HrAddonAttendanceRequest",
 }

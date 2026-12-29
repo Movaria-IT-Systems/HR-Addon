@@ -8,9 +8,7 @@ from frappe.desk.reportview import get_filters_cond, get_match_cond
 from frappe.utils import cint, flt, get_datetime, getdate, nowdate, add_days
 from frappe.query_builder import Order
 from frappe.query_builder.functions import CombineDatetime
-from frappe.query_builder.functions import Locate
 from frappe.query_builder.functions import Sum
-from pypika import Case
 
 from hr_addon.events.overtime_ledger import get_reversal_entry_names_from_ole_rows
 
@@ -602,41 +600,14 @@ def get_employee_details(employees):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def employee_query(doctype, txt, searchfield, start, page_len, filters, as_dict=False):
-	"""Employee search query for MultiSelectList"""
-
-	if isinstance(filters, str):
-		filters = json.loads(filters)
-
-	# Use Query Builder
-	Employee = frappe.qb.DocType("Employee")
-	
-	# Build search pattern
-	search_pattern = f"%{txt}%"
-	
-	# Base query
-	query = (
-		frappe.qb.from_(Employee)
-		.select(Employee.name, Employee.employee_name)
-		.where(Employee.docstatus < 2)
-		.where(Employee.status == "Active")
-		.where(
-			(Employee.name.like(search_pattern)) | 
-			(Employee.employee_name.like(search_pattern))
-		)
+	"""Employee search query for MultiSelectList: only employees the user may read"""
+	return frappe.get_list(
+		"Employee",
+		filters={"status": "Active"},
+		or_filters={"name": ["like", f"%{txt}%"], "employee_name": ["like", f"%{txt}%"]},
+		fields=["name", "employee_name"],
+		order_by="employee_name asc",
+		limit_start=start,
+		limit_page_length=page_len,
+		as_list=not as_dict,
 	)
-	
-	# Add ordering using LOCATE for relevance
-	query = query.orderby(
-		Case()
-        .when(Locate(txt, Employee.name) > 0, Locate(txt, Employee.name))
-        .else_(99999)
-	).orderby(
-		Case()
-        .when(Locate(txt, Employee.employee_name) > 0, Locate(txt, Employee.employee_name))
-        .else_(99999)
-	).orderby(Employee.name)
-	
-	# Add limit and offset
-	query = query.limit(page_len).offset(start)
-	
-	return query.run(as_dict=as_dict)
