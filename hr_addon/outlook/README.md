@@ -1,14 +1,15 @@
 # Absences in Outlook
 
-Writes approved leave and home office into the employee's own Outlook calendar, and removes the
+Writes approved leave into the employee's own Outlook calendar, and removes the
 entry when the request is cancelled. Off by default. Switch: HR Addon Settings, tab **Outlook**.
 
 | In the DMS | In Outlook | Shown as |
 | --- | --- | --- |
 | Leave of the **Vacation Leave Type** | Urlaub | Out of office |
 | Every other leave type, sickness included | Abwesend | Out of office |
-| Home office, working days only | Homeoffice | Working elsewhere |
 
+- Home office is not written: the person is at work, and an entry only gets in the way when others
+  plan a meeting.
 - A half day is an entry with times. When nobody said which half, it is an all-day
   "(halber Tag)" entry shown as free.
 - Leave type and note are never sent to Microsoft.

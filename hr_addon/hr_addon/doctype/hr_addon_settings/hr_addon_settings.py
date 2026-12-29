@@ -20,7 +20,6 @@ OUTLOOK_FIELDS = (
 	"outlook_enabled",
 	"outlook_site",
 	"outlook_start_date",
-	"outlook_home_office",
 	"outlook_vacation_type",
 	"outlook_time_zone",
 	"outlook_tenant_id",

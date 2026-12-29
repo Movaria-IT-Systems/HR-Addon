@@ -324,7 +324,7 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	from_date = getdate(from_date)
 	to_date = getdate(to_date or from_date)
 	half_day = cint(half_day)
-	if half_day and not half_day_part and name:
+	if kind == "leave" and half_day and not half_day_part and name:
 		# An app that was loaded before the choice existed does not send it. Keep what is stored.
 		half_day_part = _own_draft(doctype, name, employee).get("custom_half_day_part")
 	half_day_part = half_day_part if half_day and half_day_part in HALF_DAY_PARTS else None
@@ -366,7 +366,6 @@ def save_my_request(kind, from_date, to_date=None, leave_type=None, half_day=0, 
 	doc.to_date = to_date
 	doc.half_day = half_day
 	doc.half_day_date = getdate(half_day_date or from_date) if half_day else None
-	doc.custom_half_day_part = half_day_part
 
 	doc.reason = "Work From Home"
 	doc.explanation = note or ""

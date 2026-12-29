@@ -49,7 +49,6 @@
   "outlook_section",
   "outlook_enabled",
   "outlook_start_date",
-  "outlook_home_office",
   "outlook_column_break",
   "outlook_vacation_type",
   "outlook_report_to",
@@ -327,7 +326,7 @@
    "fieldname": "outlook_section",
    "fieldtype": "Section Break",
    "label": "Absences in Outlook",
-   "description": "Approved leave and home office are written into the employee's own Outlook calendar, and removed when the request is cancelled. How to set up the access at Microsoft: hr_addon/outlook/README.md."
+   "description": "Approved leave is written into the employee's own Outlook calendar, and removed when the request is cancelled. Home office is not written. How to set up the access at Microsoft: hr_addon/outlook/README.md."
   },
   {
    "default": "0",
@@ -341,12 +340,6 @@
    "label": "Start Date",
    "mandatory_depends_on": "eval:doc.outlook_enabled",
    "description": "Only requests that start on or after this day are written. Requests that began earlier stay with the former tool."
-  },
-  {
-   "default": "1",
-   "fieldname": "outlook_home_office",
-   "fieldtype": "Check",
-   "label": "Include Home Office"
   },
   {
    "fieldname": "outlook_column_break",

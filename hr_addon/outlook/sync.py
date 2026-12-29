@@ -49,10 +49,8 @@ def own(**filters):
 
 
 def on_request_change(doc, method=None):
-	"""Leave Application and Attendance Request, on every change of a decided request."""
+	"""Leave Application, on every change of a decided request."""
 	if doc.docstatus == 0 or not doc.employee:
-		return
-	if doc.doctype == "Attendance Request" and doc.reason != "Work From Home":
 		return
 	if is_enabled():
 		# Only after the commit: a decision that is rolled back must not reach Outlook.
@@ -176,15 +174,14 @@ class _Sync:
 		"""An absence that is over and still approved, whose days are cut differently by now."""
 		if not self._is_over(entry) or entry.status not in (WRITTEN, DELETED):
 			return False
-		fields = ["docstatus", "custom_skip_outlook"]
-		if entry.request_type == "Leave Application":
-			fields.append("status")
-		request = frappe.db.get_value(entry.request_type, entry.request, fields, as_dict=True)
+		request = frappe.db.get_value(
+			entry.request_type, entry.request, ["docstatus", "status", "custom_skip_outlook"], as_dict=True
+		)
 		return bool(
 			request
 			and request.docstatus == 1
 			and not cint(request.custom_skip_outlook)
-			and request.get("status", "Approved") == "Approved"
+			and request.status == "Approved"
 		)
 
 	def _replace(self, entry, new):
