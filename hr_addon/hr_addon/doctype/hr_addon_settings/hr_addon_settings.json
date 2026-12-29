@@ -44,7 +44,27 @@
   "enable_overtime_ledger_feature",
   "overtime_frozen",
   "select_employees",
-  "repost_all_oles"
+  "repost_all_oles",
+  "outlook_tab",
+  "outlook_section",
+  "outlook_enabled",
+  "outlook_start_date",
+  "outlook_home_office",
+  "outlook_column_break",
+  "outlook_vacation_type",
+  "outlook_report_to",
+  "outlook_site",
+  "outlook_half_day_section",
+  "outlook_morning_start",
+  "outlook_midday",
+  "outlook_half_day_column_break",
+  "outlook_afternoon_end",
+  "outlook_time_zone",
+  "outlook_access_section",
+  "outlook_tenant_id",
+  "outlook_client_id",
+  "outlook_access_column_break",
+  "outlook_client_secret"
  ],
  "fields": [
   {
@@ -297,12 +317,130 @@
    "fieldtype": "Int",
    "label": "Datafox Max Clock Difference (Minutes)",
    "non_negative": 1
+  },
+  {
+   "fieldname": "outlook_tab",
+   "fieldtype": "Tab Break",
+   "label": "Outlook"
+  },
+  {
+   "fieldname": "outlook_section",
+   "fieldtype": "Section Break",
+   "label": "Absences in Outlook",
+   "description": "Approved leave and home office are written into the employee's own Outlook calendar, and removed when the request is cancelled. How to set up the access at Microsoft: hr_addon/outlook/README.md."
+  },
+  {
+   "default": "0",
+   "fieldname": "outlook_enabled",
+   "fieldtype": "Check",
+   "label": "Write Absences to Outlook"
+  },
+  {
+   "fieldname": "outlook_start_date",
+   "fieldtype": "Date",
+   "label": "Start Date",
+   "mandatory_depends_on": "eval:doc.outlook_enabled",
+   "description": "Only requests that start on or after this day are written. Requests that began earlier stay with the former tool."
+  },
+  {
+   "default": "1",
+   "fieldname": "outlook_home_office",
+   "fieldtype": "Check",
+   "label": "Include Home Office"
+  },
+  {
+   "fieldname": "outlook_column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "outlook_vacation_type",
+   "fieldtype": "Link",
+   "label": "Vacation Leave Type",
+   "options": "Leave Type",
+   "description": "Shown as \"Urlaub\". Every other leave type is shown as \"Abwesend\", so nobody can tell who is sick.",
+   "mandatory_depends_on": "eval:doc.outlook_enabled"
+  },
+  {
+   "fieldname": "outlook_report_to",
+   "fieldtype": "Link",
+   "label": "Report Problems To",
+   "options": "User",
+   "description": "Gets one message when absences could not be written."
+  },
+  {
+   "fieldname": "outlook_site",
+   "fieldtype": "Data",
+   "label": "Active on Site",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "A copy of this site, for tests, does not write to Outlook. It has to be turned on there again."
+  },
+  {
+   "fieldname": "outlook_half_day_section",
+   "fieldtype": "Section Break",
+   "label": "Half Days"
+  },
+  {
+   "default": "08:00:00",
+   "fieldname": "outlook_morning_start",
+   "fieldtype": "Time",
+   "label": "Morning Starts"
+  },
+  {
+   "default": "12:00:00",
+   "fieldname": "outlook_midday",
+   "fieldtype": "Time",
+   "label": "Morning Ends, Afternoon Starts"
+  },
+  {
+   "fieldname": "outlook_half_day_column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "17:00:00",
+   "fieldname": "outlook_afternoon_end",
+   "fieldtype": "Time",
+   "label": "Afternoon Ends"
+  },
+  {
+   "default": "W. Europe Standard Time",
+   "fieldname": "outlook_time_zone",
+   "fieldtype": "Data",
+   "label": "Time Zone",
+   "description": "Windows name of the time zone."
+  },
+  {
+   "fieldname": "outlook_access_section",
+   "fieldtype": "Section Break",
+   "label": "Microsoft Access"
+  },
+  {
+   "fieldname": "outlook_tenant_id",
+   "fieldtype": "Data",
+   "label": "Directory (Tenant) ID",
+   "mandatory_depends_on": "eval:doc.outlook_enabled"
+  },
+  {
+   "fieldname": "outlook_client_id",
+   "fieldtype": "Data",
+   "label": "Application (Client) ID",
+   "mandatory_depends_on": "eval:doc.outlook_enabled"
+  },
+  {
+   "fieldname": "outlook_access_column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "outlook_client_secret",
+   "fieldtype": "Password",
+   "label": "Client Secret",
+   "description": "Expires. Microsoft shows the date when the secret is created: put a reminder in your calendar."
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 23:59:00.000000",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "HR Addon",
  "name": "HR Addon Settings",

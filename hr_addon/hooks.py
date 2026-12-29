@@ -54,6 +54,7 @@ doc_events = {
 		"on_change": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
 			"hr_addon.api.team_calendar.clear_team_today_cache",
+			"hr_addon.outlook.sync.on_request_change",
 		],
 		"on_cancel": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
@@ -63,7 +64,10 @@ doc_events = {
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Attendance Request": {
-		"on_change": "hr_addon.api.team_calendar.clear_team_today_cache",
+		"on_change": [
+			"hr_addon.api.team_calendar.clear_team_today_cache",
+			"hr_addon.outlook.sync.on_request_change",
+		],
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Employee Checkin": {
@@ -102,7 +106,11 @@ scheduler_events = {
 	"daily": [
 		"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.send_work_anniversary_notification",
 		"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.repost_all_overtime_ledger_entries",
-	]
+		"hr_addon.outlook.sync.sync_all",
+	],
+	"hourly": [
+		"hr_addon.outlook.sync.retry_failed",
+	],
 }
 
 override_doctype_class = {
