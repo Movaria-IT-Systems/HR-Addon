@@ -68,10 +68,7 @@ doc_events = {
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Attendance Request": {
-		"on_change": [
-			"hr_addon.api.team_calendar.clear_team_today_cache",
-			"hr_addon.outlook.sync.on_request_change",
-		],
+		"on_change": "hr_addon.api.team_calendar.clear_team_today_cache",
 		"on_trash": "hr_addon.api.team_calendar.clear_team_today_cache",
 	},
 	"Employee Checkin": {

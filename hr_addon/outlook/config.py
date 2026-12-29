@@ -24,7 +24,6 @@ class Config:
 	start_date: date
 	time_zone: str
 	vacation_type: str
-	home_office: bool
 	morning_start: time
 	midday: time
 	afternoon_end: time
@@ -43,7 +42,6 @@ def read_config(settings=None):
 		start_date=getdate(settings.get("outlook_start_date")),
 		time_zone=(settings.get("outlook_time_zone") or DEFAULT_TIME_ZONE).strip(),
 		vacation_type=settings.get("outlook_vacation_type") or "",
-		home_office=bool(cint(settings.get("outlook_home_office"))),
 		morning_start=_time(settings.get("outlook_morning_start"), "08:00:00"),
 		midday=_time(settings.get("outlook_midday"), "12:00:00"),
 		afternoon_end=_time(settings.get("outlook_afternoon_end"), "17:00:00"),

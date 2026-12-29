@@ -19,7 +19,6 @@ CONFIG = Config(
 	start_date=date(2027, 1, 1),
 	time_zone="W. Europe Standard Time",
 	vacation_type="Privilege Leave",
-	home_office=True,
 	morning_start=time(8),
 	midday=time(12),
 	afternoon_end=time(17),
@@ -82,20 +81,6 @@ class TestEntries(FrappeTestCase):
 		(event,) = _payloads(_row("2027-03-01", "2027-03-01", half="2027-03-01"))
 		self.assertEqual((event["subject"], event["showAs"]), ("Urlaub (halber Tag)", "free"))
 
-	def test_home_office_leaves_out_free_days_and_leave(self):
-		days = {date(2027, 3, day): 1.0 for day in (4, 5, 8, 9, 10)}
-		row = _row("2027-03-04", "2027-03-10")
-		blocks = calendar.home_office_blocks(row, days, {date(2027, 3, 9)}, CONFIG)
-		self.assertEqual(
-			[(block.first.day, block.last.day) for block in blocks], [(4, 5), (8, 8), (10, 10)]
-		)
-		event = calendar.event_payload(blocks[0], CONFIG)
-		self.assertEqual((event["subject"], event["showAs"]), ("Homeoffice", "workingElsewhere"))
-
-	def test_half_a_day_of_leave_keeps_home_office(self):
-		leave = _row("2027-03-01", "2027-03-02", half="2027-03-02", part="Morning")
-		self.assertEqual(calendar.full_leave_days([leave]), {date(2027, 3, 1)})
-
 	def test_nothing_from_before_the_start_or_already_over(self):
 		blocks = [
 			*calendar.leave_blocks(_row("2026-12-28", "2027-01-08"), CONFIG),
@@ -124,8 +109,12 @@ class TestSwitch(FrappeTestCase):
 		self.assertFalse(runs(doctype="Leave Application", docstatus=0))
 		self.assertTrue(runs(doctype="Leave Application", docstatus=1))
 		self.assertTrue(runs(doctype="Leave Application", docstatus=2))
-		self.assertTrue(runs(doctype="Attendance Request", docstatus=1, reason="Work From Home"))
-		self.assertFalse(runs(doctype="Attendance Request", docstatus=1, reason="On Duty"))
+
+	def test_home_office_does_not_start_a_run(self):
+		on_request_change = "hr_addon.outlook.sync.on_request_change"
+		events = frappe.get_hooks("doc_events")
+		self.assertIn(on_request_change, events["Leave Application"]["on_change"])
+		self.assertNotIn(on_request_change, events["Attendance Request"]["on_change"])
 
 
 def _response(status, body=None, headers=None):
