@@ -9,6 +9,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, flt, getdate
 from erpnext.setup.doctype.employee.test_employee import make_employee
 
+from hr_addon.events.ignore_new_year import ignore_new_year
 from hr_addon.events.overtime_ledger import get_employee_overtime_balance
 
 
@@ -33,6 +34,9 @@ class TestOvertimePayout(FrappeTestCase):
 	def tearDownClass(cls):
 		super().tearDownClass()
 		frappe.flags.in_import = False
+
+	def setUp(self):
+		ignore_new_year(self)
 
 	def tearDown(self):
 		frappe.db.rollback()

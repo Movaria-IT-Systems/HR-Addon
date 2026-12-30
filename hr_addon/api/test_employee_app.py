@@ -59,6 +59,12 @@ class TestEmptyWorkday(FrappeTestCase):
 
 
 class TestEmployeeAppHours(FrappeTestCase):
+	def test_missing_hours_count_once(self):
+		"""Half a day of vacation, the other half without check-ins: the Workday holds -4."""
+		row = frappe._dict(log_date="2026-09-28", status="Half Day", target_hours=4, actual_working_hours=-4)
+		summary = summarize_hours([row], getdate("2026-09-28"))
+		self.assertEqual((summary["month_actual"], summary["month_balance"]), (0, -4))
+
 	def test_summarize_hours_splits_month_and_year(self):
 		rows = [
 			SimpleNamespace(

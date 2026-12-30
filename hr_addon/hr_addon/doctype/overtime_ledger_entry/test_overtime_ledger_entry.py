@@ -17,6 +17,7 @@ from hr_addon.events.attendance import (
 	get_ole_hour_variance_for_attendance,
 )
 from hr_addon.hr_addon.doctype.workday.workday import create_attendace_record
+from hr_addon.events.ignore_new_year import ignore_new_year
 from hr_addon.events.leave_application import validate_leave_application
 from hr_addon.events.overtime_ledger import (
 	REVERSAL_REMARK_MARKER,
@@ -43,6 +44,9 @@ class TestOvertimeLedgerEntry(FrappeTestCase):
 	def tearDownClass(cls):
 		super().tearDownClass()
 		frappe.flags.in_import = False
+
+	def setUp(self):
+		ignore_new_year(self)
 
 	def tearDown(self):
 		frappe.db.rollback()
@@ -775,6 +779,9 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 	def tearDownClass(cls):
 		super().tearDownClass()
 		frappe.flags.in_import = False
+
+	def setUp(self):
+		ignore_new_year(self)
 
 	def tearDown(self):
 		frappe.db.rollback()

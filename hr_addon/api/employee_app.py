@@ -66,6 +66,15 @@ def _month_bounds(year, month):
 	return start, end
 
 
+def worked_hours(row):
+	"""Hours of a Workday, never below 0.
+
+	Without check-ins the Workday can hold the missing hours as a negative number. The target
+	is taken off anyway, so they would count twice.
+	"""
+	return max(flt(row.actual_working_hours), 0.0)
+
+
 def summarize_hours(rows, today):
 	"""Sum actual and target hours for the month of `today` and the calendar year."""
 	today = getdate(today)
@@ -76,7 +85,7 @@ def summarize_hours(rows, today):
 		if log_date.year != today.year or log_date > today:
 			continue
 
-		actual = flt(row.actual_working_hours)
+		actual = worked_hours(row)
 		target = flt(row.target_hours)
 		if row.status == "Not Workday":
 			target = 0
@@ -191,12 +200,16 @@ def preview_actual_hours(checkins, work_hour, at=None):
 
 
 def _overtime_balance(employee):
-	"""Latest overtime ledger balance. None when the feature is switched off."""
+	"""Overtime ledger balance of this year. None when the feature is switched off."""
 	if not cint(frappe.db.get_single_value("HR Addon Settings", "enable_overtime_ledger_feature")):
 		return None
 	row = frappe.get_all(
 		"Overtime Ledger Entry",
-		filters={"employee": employee, "is_cancelled": 0},
+		filters={
+			"employee": employee,
+			"is_cancelled": 0,
+			"posting_date": ["between", [f"{getdate().year}-01-01", f"{getdate().year}-12-31"]],
+		},
 		fields=["balance_after"],
 		order_by="posting_datetime desc, creation desc",
 		limit=1,
@@ -461,7 +474,7 @@ def _days_for_range(employee, start, end):
 				"workday": row.name,
 				"status": status,
 				"target_hours": flt(row.target_hours, 2),
-				"actual_working_hours": flt(row.actual_working_hours, 2),
+				"actual_working_hours": flt(worked_hours(row), 2),
 				"hours_worked": flt(row.hours_worked, 2),
 				"first_checkin": str(row.first_checkin or ""),
 				"last_checkout": str(row.last_checkout or ""),
