@@ -20,7 +20,9 @@ from hr_addon.api.employee_app import (
 	_looks_like_illness,
 	_overtime_balance,
 	_workday_rows,
+	worked_hours,
 )
+from hr_addon.events.overtime_ledger import overtime_per_year
 from hr_addon.hr_addon.leave_days import (
 	_dates,
 	_holiday_dates,
@@ -289,7 +291,7 @@ def _year_marks(workdays, leaves, homes, start, end, today, holidays=()):
 		day = {
 			"date": key,
 			"status": _field(row, "status", "") or ("Holiday" if row is None and key in holidays else ""),
-			"actual_working_hours": flt(_field(row, "actual_working_hours", 0)),
+			"actual_working_hours": max(flt(_field(row, "actual_working_hours", 0)), 0.0),
 			"first_checkin": _field(row, "first_checkin"),
 			"schedule": "free" if row is None and current.weekday() >= 5 else "",
 			"leave": (
@@ -510,6 +512,39 @@ def _upcoming(leaves, homes, today):
 	}
 
 
+def _earlier_years(employee, today, overtime_enabled):
+	"""Hours of the years before this one, newest first.
+
+	The overtime balance starts at 0 every year. This is the only place in the app that still
+	shows what was worked before. `overtime` is None for a year without ledger entries.
+	"""
+	this_year = getdate(today).year
+	years = {}
+	for row in frappe.get_all(
+		"Workday",
+		filters={"employee": employee, "log_date": ["<", f"{this_year}-01-01"]},
+		fields=["log_date", "status", "target_hours", "actual_working_hours"],
+		ignore_permissions=True,
+	):
+		total = years.setdefault(getdate(row.log_date).year, {"actual": 0.0, "target": 0.0})
+		total["actual"] += worked_hours(row)
+		# The same rule as for this year on Home, see summarize_hours.
+		total["target"] += 0 if row.status == "Not Workday" else flt(row.target_hours)
+	overtime = overtime_per_year(employee, this_year) if overtime_enabled else {}
+	rows = []
+	for year in sorted({*years, *overtime}, reverse=True):
+		total = years.get(year) or {"actual": 0.0, "target": 0.0}
+		rows.append(
+			{
+				"year": year,
+				"actual": flt(total["actual"], 2),
+				"target": flt(total["target"], 2),
+				"overtime": flt(overtime[year], 2) if year in overtime else None,
+			}
+		)
+	return rows
+
+
 @frappe.whitelist()
 def get_my_vacation():
 	"""Vacation days left this year, for Home. `pending` is not yet taken off `remaining`."""
@@ -552,7 +587,7 @@ def get_my_insights(span="month", from_date=None, to_date=None):
 			{
 				"date": str(getdate(row.log_date)),
 				"target": flt(row.target_hours, 2),
-				"actual": flt(row.actual_working_hours, 2),
+				"actual": flt(worked_hours(row), 2),
 				"missing": row.status in ("Missing", "Missing Checkin", "Absent") and getdate(row.log_date) <= today,
 			}
 			for row in rows
@@ -596,6 +631,7 @@ def get_my_insights(span="month", from_date=None, to_date=None):
 		"projects": summarize_project_bookings(_project_booking_rows(employee, start, end), totals["actual"]),
 		"overtime_enabled": overtime_enabled,
 		"overtime_balance": _overtime_balance(employee) if overtime_enabled else None,
+		"earlier_years": _earlier_years(employee, today, overtime_enabled) if tracking else [],
 		"chart": chart_points(chart_days, span, today.year if span == "year" else None),
 		"timeline": timeline,
 		"timeline_span": span,

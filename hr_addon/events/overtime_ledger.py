@@ -29,6 +29,15 @@ def require_overtime_ledger_enabled(message=None):
 		)
 
 
+def year_start(day):
+	"""1 January of the year of `day`, a date, a datetime or a string.
+
+	Every calendar year starts with a balance of 0. The entries of earlier years stay, but
+	nothing is carried over. A late entry for December only changes the balance of December.
+	"""
+	return getdate(day).replace(month=1, day=1)
+
+
 def is_reversal_ledger_row(remarks):
 	"""True if remarks match explicit reversal rows (English marker from reverse_* helpers)."""
 	return bool(remarks and REVERSAL_REMARK_MARKER in str(remarks))
@@ -123,7 +132,7 @@ def update_employee_overtime_balance(employee):
 
 def get_previous_balance(employee, before_datetime):
 	"""
-	Get the last overtime balance for an employee before a specific datetime
+	Get the last overtime balance for an employee before a specific datetime in the same year
 	Similar to get_previous_sle in Stock Ledger
 	
 	Excludes cancelled AND reversal entries to get the correct running balance
@@ -162,6 +171,7 @@ def get_previous_balance(employee, before_datetime):
 		)
 		.where(OLE.employee == employee)
 		.where(OLE.posting_datetime < before_datetime)
+		.where(OLE.posting_datetime >= year_start(before_datetime))
 		.orderby(OLE.posting_datetime, order=Order.desc)
 		.orderby(OLE.creation, order=Order.desc)
 	).run(as_dict=True)
@@ -322,12 +332,14 @@ class UpdateOvertimeBalanceAfter:
 		update_employee_overtime_balance(self.employee)
 	
 	def _entries_before_posting_datetime(self):
+		"""Entries of the same year only, because the balance starts at 0 every year."""
 		OLE = frappe.qb.DocType("Overtime Ledger Entry")
 		return (
 			frappe.qb.from_(OLE)
 			.select(OLE.name, OLE.hour_variance, OLE.voucher_no, OLE.is_cancelled, OLE.remarks)
 			.where(OLE.employee == self.employee)
 			.where(OLE.posting_datetime < self.posting_datetime)
+			.where(OLE.posting_datetime >= year_start(self.posting_datetime))
 			.orderby(OLE.posting_datetime, order=Order.asc)
 			.orderby(OLE.creation, order=Order.asc)
 		).run(as_dict=True)
@@ -378,8 +390,12 @@ class UpdateOvertimeBalanceAfter:
 				combined.append(e)
 		reversal_names = get_reversal_entry_names_from_ole_rows(combined)
 		OLE = frappe.qb.DocType("Overtime Ledger Entry")
+		start = year_start(self.posting_datetime)
 		# Process each entry
 		for entry in self.entries:
+			if year_start(entry.posting_datetime) != start:
+				start = year_start(entry.posting_datetime)
+				current_balance = 0.0
 			is_reversal = entry.name in reversal_names
 			is_cancelled = entry.is_cancelled == 1
 			
@@ -435,17 +451,22 @@ def calculate_overtime_balance(ole_doc):
 
 
 @frappe.whitelist()
-def get_employee_overtime_balance(employee, as_of_date=None):
-	"""Overtime balance for the employee, their approvers and HR."""
+def get_employee_overtime_balance(employee, as_of_date=None, year_of=None):
+	"""Overtime balance for the employee, their approvers and HR.
+
+	`year_of`: a day. When it is in another year, the balance of that year is returned.
+	"""
 	from hr_addon.api.access import assert_can_see_employee
 
 	assert_can_see_employee(employee)
+	if year_of and not as_of_date:
+		return overtime_balance_of_year(employee, year_of)
 	return employee_overtime_balance(employee, as_of_date)
 
 
 def employee_overtime_balance(employee, as_of_date=None):
 	"""
-	Get current or historical overtime balance for an employee
+	Get current or historical overtime balance for an employee, counted from 1 January of that year
 	
 	Args:
 		employee: Employee ID
@@ -480,6 +501,7 @@ def employee_overtime_balance(employee, as_of_date=None):
 		.select(OLE.name, OLE.balance_after, OLE.posting_datetime)
 		.where(OLE.employee == employee)
 		.where(OLE.posting_datetime <= as_of_datetime)
+		.where(OLE.posting_datetime >= year_start(as_of_datetime))
 		.where(OLE.is_cancelled == 0)
 		.orderby(OLE.posting_datetime, order=Order.desc)
 		.orderby(OLE.creation, order=Order.desc)
@@ -502,6 +524,35 @@ def employee_overtime_balance(employee, as_of_date=None):
 			"last_entry": None,
 			"last_entry_datetime": None
 		}
+
+
+def overtime_balance_of_year(employee, day=None):
+	"""The balance now, or the one at the end of the year of `day` when that is another year."""
+	if day and getdate(day).year != getdate().year:
+		return employee_overtime_balance(employee, f"{getdate(day).year}-12-31")
+	return employee_overtime_balance(employee)
+
+
+def overtime_per_year(employee, before_year):
+	"""{year: hours} from the ledger, for the years before `before_year`.
+
+	Summed from the hours, not read from the balances: entries in the frozen period are never
+	recalculated and may still carry hours of the year before.
+	"""
+	rows = frappe.get_all(
+		"Overtime Ledger Entry",
+		filters={"employee": employee, "posting_date": ["<", f"{before_year}-01-01"]},
+		fields=["name", "posting_date", "hour_variance", "voucher_no", "is_cancelled", "remarks"],
+		ignore_permissions=True,
+	)
+	reversals = get_reversal_entry_names_from_ole_rows(rows)
+	totals = {}
+	for row in rows:
+		if cint(row.is_cancelled) or row.name in reversals:
+			continue
+		year = getdate(row.posting_date).year
+		totals[year] = totals.get(year, 0.0) + flt(row.hour_variance)
+	return totals
 
 
 @frappe.whitelist()

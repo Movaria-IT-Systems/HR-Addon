@@ -8,6 +8,10 @@ frappe.ui.form.on("Overtime Payout", {
     employee(frm) {
         frm.trigger("fetch_current_overtime_balance");
     },
+    posting_date(frm) {
+        // Every year has its own balance.
+        frm.trigger("fetch_current_overtime_balance");
+    },
     purpose(frm) {
         frm.trigger("update_overtime_preview");
     },
@@ -19,7 +23,7 @@ frappe.ui.form.on("Overtime Payout", {
         if (frm.doc.employee) {
             frappe.call({
                 method: "hr_addon.events.overtime_ledger.get_employee_overtime_balance",
-                args: { employee: frm.doc.employee },
+                args: { employee: frm.doc.employee, year_of: frm.doc.posting_date },
                 callback: function (r) {
                     if (r.message) {
                         const balance_hours = typeof r.message === "object" && "balance" in r.message

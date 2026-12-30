@@ -160,7 +160,7 @@ class TestPlannedDays(FrappeTestCase):
 		frappe.db.set_value("Leave Type", self.other, "custom_is_deducted_from_overtime_ledger", 1)
 		with patch("hr_addon.events.leave_application.is_overtime_ledger_enabled", return_value=True):
 			doc = frappe._dict(leave_type=self.other, employee=self.employee, from_date=MONDAY, total_leave_days=1)
-			with patch("hr_addon.events.leave_application.employee_overtime_balance", return_value={}) as balance:
+			with patch("hr_addon.events.leave_application.overtime_balance_of_year", return_value={}) as balance:
 				validate_leave_application(frappe._dict(doc, status="Rejected"))
 				balance.assert_not_called()
 
