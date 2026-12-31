@@ -66,6 +66,8 @@ The employee saves a draft. The approver approves it in Frappe HR (or from Team 
 | Skip Workdays for Employees without Weekly Hours | **On**, unless every active employee already has Weekly Working Hours. With it off, the scheduler stops on the first employee who has none. |
 | Allow Workdays on Holidays | Off, unless people really work on public holidays and those hours should count. |
 | Enable Overtime Ledger Feature | On if overtime balances are kept in the Overtime Ledger. |
+| Allow Time Off for Overtime | Off (the default) until employees may take leave for overtime. Off: the app offers no leave type with **Is Deducted From Overtime Ledger** or **Is Compensatory** and no Compensatory Leave Request, and a new one is refused. HR Manager and System Manager can still enter one on the desk. |
+| Allow Overtime Payout | Off (the default) until overtime may be paid out. Off: a new Overtime Payout or Overtime Slip, and a Leave Encashment of leave for overtime, is refused, except from HR Manager and System Manager, who use it to correct hours. |
 
 Do **not** give the Employee role access to Workday or Overtime Ledger. The app reads them through its own methods, limited to the logged-in employee.
 

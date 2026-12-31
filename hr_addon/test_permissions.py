@@ -2,17 +2,22 @@
 # See license.txt
 
 import frappe
+from frappe.desk.doctype.tag import tag as frappe_tag
+from frappe.model.db_query import DatabaseQuery
 from frappe.tests.utils import FrappeTestCase
 
 from hr_addon.permissions import (
 	DOCUMENTS,
 	EMPLOYEE_FIELD,
 	HR_ONLY_REPORTS,
+	SIDE_RECORDS,
 	employee_document_query,
 	employee_query,
+	get_tagged_docs,
 	has_employee_document_permission,
 	has_employee_permission,
 	restrict_reports,
+	side_record_query,
 )
 
 BOSS = "privacy_boss@test.local"
@@ -45,6 +50,18 @@ OTHERS = {
 	"Shift Schedule Assignment": SHIFT_APPROVER,
 }
 
+# What a row of each side doctype needs besides the document it hangs on.
+SIDE_VALUES = {
+	"Comment": {"comment_type": "Comment", "content": "PRIVACY"},
+	"File": {"file_name": "PRIVACY.pdf", "file_url": "/private/files/PRIVACY.pdf", "is_private": 1},
+	"Communication": {"communication_medium": "Other", "subject": "PRIVACY", "content": "PRIVACY"},
+	"Tag Link": {"tag": "PRIVACY", "title": "PRIVACY"},
+}
+# Rows that hang on no HR document: on nothing, and on a document type everybody reads.
+ELSEWHERE = (None, "ToDo")
+# Frappe itself lists a private file on no document only for its owner, and no tag without a document.
+SHOWN_ONLY_ON_A_DOCUMENT = ("File", "Tag Link")
+
 
 class TestEmployeeDataProtection(FrappeTestCase):
 	@classmethod
@@ -76,6 +93,26 @@ class TestEmployeeDataProtection(FrappeTestCase):
 			for doctype in DOCUMENTS
 			for user in (BOSS, WORKER, COLLEAGUE)
 		}
+		# One comment, attachment, e-mail and tag on every one of these records.
+		records = {
+			**{("Employee", user): name for user, name in cls.employees.items()},
+			**cls.documents,
+			**{(doctype, None): "PRIVACY-ELSEWHERE" for doctype in ELSEWHERE},
+		}
+		cls.side_rows = {
+			(side, doctype, user): cls.insert(
+				side,
+				f"{doctype}-{user}",
+				**SIDE_VALUES[side],
+				**dict(zip(fields, (doctype, name if doctype else None), strict=True)),
+			)
+			for side, fields in SIDE_RECORDS.items()
+			for (doctype, user), name in records.items()
+		}
+		# Frappe also keeps the tags on the record itself, and its tag endpoint reads them there.
+		for (doctype, user), name in records.items():
+			if user:
+				frappe.db.set_value(doctype, name, "_user_tags", ",PRIVACY", update_modified=False)
 		frappe.flags.in_import = False
 
 	@staticmethod
@@ -145,6 +182,138 @@ class TestEmployeeDataProtection(FrappeTestCase):
 		"""The rule alone, without the role right the user may lack on this document."""
 		docs = {person: frappe.get_doc(doctype, self.documents[doctype, person]) for person in self.employees}
 		return {person for person, doc in docs.items() if has_employee_document_permission(doc, "read", user)}
+
+	def side_rows_on(self, side, records):
+		return {self.side_rows[side, doctype, user] for doctype, user in records}
+
+	def tagged(self, doctype, tag="%PRIVACY%"):
+		"""What /api/method/frappe.desk.doctype.tag.tag.get_tagged_docs answers the user."""
+		before, frappe.local.form_dict = frappe.local.form_dict, frappe._dict(doctype=doctype, tag=tag)
+		try:
+			return frappe.handler.execute_cmd("frappe.desk.doctype.tag.tag.get_tagged_docs")
+		finally:
+			frappe.local.form_dict = before
+
+	def undo_afterwards(self, *users):
+		"""What the test changes for the people is taken back, also when it fails."""
+		frappe.db.savepoint("before_the_change")
+
+		def undo():
+			frappe.set_user("Administrator")
+			frappe.db.rollback(save_point="before_the_change")
+			for user in users:
+				frappe.clear_cache(user=user)
+
+		self.addCleanup(undo)
+
+	def test_comments_attachments_mails_and_tags_follow_their_record(self):
+		"""The rule alone, as SQL on each of the four tables and for every protected document type."""
+		elsewhere = [(doctype, None) for doctype in ELSEWHERE]
+		for side in SIDE_RECORDS:
+			for user in (BOSS, WORKER, COLLEAGUE, EXPENSES, SHIFTS):
+				with self.subTest(side=side, user=user):
+					own = {user} & set(self.employees)
+					expected = [("Employee", person) for person in own | ({WORKER} if user == BOSS else set())]
+					for doctype in DOCUMENTS:
+						others = {person for person, other in OTHERS.get(doctype, {}).items() if other == user}
+						expected += [(doctype, person) for person in own | others]
+					listed = frappe.db.sql(
+						f"select name from `tab{side}` where locate('PRIVACY-', name) = 1"
+						f" and {side_record_query(user, side)}",
+						pluck=True,
+					)
+					self.assertEqual(set(listed), self.side_rows_on(side, expected + elsewhere))
+			self.assertEqual(side_record_query(HR, side), "")
+
+	def test_lists_and_counts_hide_what_hangs_on_a_colleagues_record(self):
+		"""Through both list builders of Frappe: get_list and link search, and the report view with its counts."""
+		self.undo_afterwards(BOSS, WORKER, COLLEAGUE, HR)
+		for user in (BOSS, WORKER, COLLEAGUE, HR):
+			# Desk users who open the lists of Comment and Communication, as most people in the company can.
+			frappe.db.set_value("User", user, "user_type", "System User")
+			self.user(user, "Website Manager", "Inbox User")
+		elsewhere = [(doctype, None) for doctype in ELSEWHERE]
+		for side in SIDE_RECORDS:
+			free = elsewhere[1:] if side in SHOWN_ONLY_ON_A_DOCUMENT else elsewhere
+			for doctype in ("Employee", "Leave Application"):
+				records = {
+					(doctype, person): self.employees[person]
+					if doctype == "Employee"
+					else self.documents[doctype, person]
+					for person in self.employees
+				}
+				names = list(self.side_rows_on(side, [*records, *elsewhere]))
+				for user in (BOSS, WORKER, COLLEAGUE, HR):
+					with self.subTest(side=side, doctype=doctype, user=user):
+						frappe.set_user(user)
+						readable = [
+							key for key, name in records.items() if frappe.has_permission(doctype, "read", name)
+						]
+						expected = self.side_rows_on(side, readable + free)
+						filters = {"name": ["in", names]}
+						self.assertEqual(set(frappe.get_list(side, filters=filters, pluck="name")), expected)
+						self.assertEqual(set(DatabaseQuery(side).execute(filters=filters, pluck="name")), expected)
+						count = DatabaseQuery(side).execute(fields=["count(*) as total"], filters=filters)
+						self.assertEqual(count[0].total, len(expected))
+						frappe.set_user("Administrator")
+		# The case of the finding: neither the comment nor the file on a colleague's leave request.
+		frappe.set_user(WORKER)
+		for side in ("Comment", "File"):
+			hidden = self.side_rows[side, "Leave Application", COLLEAGUE]
+			self.assertFalse(frappe.get_list(side, filters={"name": hidden}))
+			own = self.side_rows[side, "Leave Application", WORKER]
+			self.assertTrue(frappe.get_list(side, filters={"name": own}))
+
+	def test_the_tag_endpoint_names_only_records_the_user_sees(self):
+		"""get_tagged_docs of Frappe reads the tags on the records, past the Tag Link list."""
+		self.undo_afterwards()
+		for doctype in ("Employee", "Leave Application"):
+			names = {
+				person: self.employees[person] if doctype == "Employee" else self.documents[doctype, person]
+				for person in self.employees
+			}
+			for user in (BOSS, WORKER, COLLEAGUE, HR):
+				# "%" asks for every record that has a tag.
+				for tag in ("%PRIVACY%", "%"):
+					with self.subTest(doctype=doctype, user=user, tag=tag):
+						frappe.set_user(user)
+						readable = {name for name in names.values() if frappe.has_permission(doctype, "read", name)}
+						named = {row[0] for row in self.tagged(doctype, tag)}
+						self.assertEqual(named & set(names.values()), readable)
+						frappe.set_user("Administrator")
+			# Who sees every record gets the answer of Frappe, in the same form.
+			answer, of_frappe = self.tagged(doctype), frappe_tag.get_tagged_docs(doctype, "%PRIVACY%")
+			self.assertEqual((type(answer), sorted(answer)), (type(of_frappe), sorted(of_frappe)))
+			self.assertEqual(len(answer), 3)
+		frappe.set_user(WORKER)
+		nothing = frappe_tag.get_tagged_docs("Employee", "%NO SUCH TAG%")
+		self.assertEqual(self.tagged("Employee", "%NO SUCH TAG%"), nothing)
+
+		# Every other document type is answered by Frappe itself, as before: a task of somebody else
+		# is not in the list of the user, but its ID is named.
+		frappe.set_user("Administrator")
+		task = frappe.get_doc({"doctype": "ToDo", "description": "PRIVACY"}).insert().name
+		frappe.db.set_value("ToDo", task, "_user_tags", ",PRIVACY", update_modified=False)
+		frappe.set_user(WORKER)
+		self.assertFalse(frappe.get_list("ToDo", filters={"name": task}))
+		self.assertIn(task, [row[0] for row in self.tagged("ToDo")])
+		self.assertEqual(self.tagged("ToDo"), frappe_tag.get_tagged_docs("ToDo", "%PRIVACY%"))
+		# Without the right to read the document type there is no answer at all, as before.
+		frappe.set_user("Guest")
+		for answer in (get_tagged_docs, frappe_tag.get_tagged_docs):
+			self.assertRaises(frappe.PermissionError, answer, "Employee", "%")
+
+	def test_a_shared_record_shows_what_hangs_on_it(self):
+		record = self.documents["Leave Application", COLLEAGUE]
+		row = self.side_rows["Comment", "Leave Application", COLLEAGUE]
+		query = "select name from `tabComment` where name = %s and "
+		self.assertFalse(frappe.db.sql(query + side_record_query(WORKER, "Comment"), row))
+		self.undo_afterwards()
+		frappe.share.add_docshare(
+			"Leave Application", record, WORKER, read=1, flags={"ignore_share_permission": True}
+		)
+		self.assertTrue(frappe.db.sql(query + side_record_query(WORKER, "Comment"), row))
+		self.assertFalse(frappe.db.sql(query + side_record_query(EXPENSES, "Comment"), row))
 
 	def test_every_document_open_to_employees_is_covered(self):
 		"""An HRMS update may add a document that the role Employee opens for everybody."""

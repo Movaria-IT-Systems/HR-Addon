@@ -13,6 +13,7 @@ from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate
 
 from hr_addon.api.employee_app import _current_employee, _looks_like_illness
+from hr_addon.hr_addon.overtime_requests import offered_leave_types
 
 KINDS = {"leave": "Leave Application", "home_office": "Attendance Request"}
 # An Attendance Request has no status of its own.
@@ -249,8 +250,19 @@ def get_request_options(from_date, exclude=None):
 					"without_pay": False,
 				}
 			)
+	# Time off for overtime is only offered while HR Addon Settings allows it.
+	offered = offered_leave_types([row["leave_type"] for row in options])
+	options = [row for row in options if row["leave_type"] in offered]
 	options.sort(key=lambda row: (not row["illness"], row["without_pay"], row["leave_type"]))
 	return {"leave_types": options}
+
+
+@frappe.whitelist()
+def get_leave_types(employee: str, date: str) -> list:
+	"""Stands in for hrms.api.get_leave_types, which fills the leave types of the HR app's leave form."""
+	from hrms.api import get_leave_types as all_leave_types
+
+	return offered_leave_types(all_leave_types(employee, date))
 
 
 @frappe.whitelist()

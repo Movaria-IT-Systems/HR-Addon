@@ -16,6 +16,7 @@ from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetim
 
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
 from hr_addon.hr_addon.holiday_lists import holiday_list_on
+from hr_addon.hr_addon.overtime_requests import TIME_OFF, is_allowed
 from hr_addon.hr_addon.time_tracking import assert_tracks_time, tracks_time
 
 ATTENTION_STATUSES = {"Missing Checkin", "Absent", "Missing"}
@@ -132,7 +133,7 @@ def _workday_rows(employee, start, end):
 @frappe.whitelist()
 def get_my_setup():
 	"""What the HR app shows this employee. Read once when the app starts."""
-	return {"time_tracking": tracks_time(_current_employee())}
+	return {"time_tracking": tracks_time(_current_employee()), "time_off_for_overtime": is_allowed(TIME_OFF)}
 
 
 @frappe.whitelist()

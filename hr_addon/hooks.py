@@ -1,5 +1,6 @@
 from . import __version__ as app_version
 from .permissions import DOCUMENTS as _EMPLOYEE_DOCUMENTS
+from .permissions import SIDE_RECORDS as _SIDE_RECORDS
 
 app_name = "hr_addon"
 app_title = "HR Addon"
@@ -54,6 +55,7 @@ doc_events = {
 		"before_validate": "hr_addon.api.project_time.keep_project_hours_internal",
 	},
 	"Leave Application": {
+		"before_validate": "hr_addon.hr_addon.overtime_requests.refuse_time_off_for_overtime",
 		"validate": "hr_addon.events.leave_application.validate_leave_application",
 		"on_change": [
 			"hr_addon.hr_addon.doctype.hr_addon_settings.hr_addon_settings.export_calendar",
@@ -87,12 +89,26 @@ doc_events = {
 	"Overtime Ledger Entry": {
 		"after_insert": "hr_addon.events.overtime_ledger.after_insert_overtime_ledger_entry",
 	},
+	# New requests for overtime follow the two switches in HR Addon Settings, like the leave above.
+	"Compensatory Leave Request": {
+		"before_insert": "hr_addon.hr_addon.overtime_requests.refuse_time_off_for_overtime",
+	},
+	**dict.fromkeys(
+		("Overtime Payout", "Overtime Slip"),
+		{"before_insert": "hr_addon.hr_addon.overtime_requests.refuse_overtime_payout"},
+	),
+	# Like a Leave Application: a draft can also be changed to leave that was given for overtime.
+	"Leave Encashment": {
+		"before_validate": "hr_addon.hr_addon.overtime_requests.refuse_overtime_payout",
+	},
 }
 
 # Outside HR, a user sees their own records and those they approve. The rules are in permissions.py.
 permission_query_conditions = {
 	"Employee": "hr_addon.permissions.employee_query",
 	**dict.fromkeys(_EMPLOYEE_DOCUMENTS, "hr_addon.permissions.employee_document_query"),
+	# Comments, attachments, e-mails and tags of these records. Added to the rule Frappe has for each.
+	**dict.fromkeys(_SIDE_RECORDS, "hr_addon.permissions.side_record_query"),
 }
 
 has_permission = {
@@ -112,6 +128,13 @@ scheduler_events = {
 	"hourly": [
 		"hr_addon.outlook.sync.retry_failed",
 	],
+}
+
+override_whitelisted_methods = {
+	# The leave form of the HR app offers no leave type that HR Addon Settings has switched off.
+	"hrms.api.get_leave_types": "hr_addon.api.my_requests.get_leave_types",
+	# Frappe answers with the tagged records of a document type without asking who sees them.
+	"frappe.desk.doctype.tag.tag.get_tagged_docs": "hr_addon.permissions.get_tagged_docs",
 }
 
 override_doctype_class = {

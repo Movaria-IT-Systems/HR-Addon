@@ -10,6 +10,7 @@ with the records left to them still comes from their roles.
 """
 
 import frappe
+from frappe.desk.doctype.tag.tag import get_tagged_docs as frappe_get_tagged_docs
 
 from hr_addon.api.access import HR_ROLES, approved_employees, is_hr, supervised_employees
 
@@ -103,6 +104,16 @@ EMPLOYEE_FIELD = {"Employee Grievance": "raised_by", "Employee Referral": "refer
 # A second employee who works on the document: the reviewer writes the feedback about a colleague.
 AUTHOR_FIELD = {"Employee Performance Feedback": "reviewer"}
 
+# What hangs on a document: its comments, attachments, e-mails and tags. The lists of these doctypes
+# only ask whether the user may read the document type, so a row on an employee record or HR document
+# gets the rule of that document. The two fields name the document.
+SIDE_RECORDS = {
+	"Comment": ("reference_doctype", "reference_name"),
+	"File": ("attached_to_doctype", "attached_to_name"),
+	"Communication": ("reference_doctype", "reference_name"),
+	"Tag Link": ("document_type", "document_name"),
+}
+
 # Others may look, only the employee and HR may change.
 READ_ONLY_FOR_OTHERS = {"Employee Checkin"}
 READING = {None, "read", "select", "report", "export", "print", "email"}
@@ -142,11 +153,78 @@ def employee_document_query(user=None, doctype=None):
 	user = user or frappe.session.user
 	if is_hr(user):
 		return ""
-	own = _own(user)
-	condition = _in(doctype, EMPLOYEE_FIELD.get(doctype, "employee"), own | DOCUMENTS[doctype](user))
+	return _document_condition(doctype, _own(user), DOCUMENTS[doctype](user))
+
+
+def _document_condition(doctype, own, others):
+	condition = _in(doctype, EMPLOYEE_FIELD.get(doctype, "employee"), own | others)
 	if author := AUTHOR_FIELD.get(doctype):
 		condition = f"({condition} or {_in(doctype, author, own)})"
 	return condition
+
+
+def side_record_query(user=None, doctype=None):
+	"""Comments, attachments, e-mails and tags of an employee record or HR document: only for those
+	who see the document. Rows on every other document are left to the rule of their own doctype."""
+	user = user or frappe.session.user
+	if is_hr(user):
+		return ""
+	document_type, document_name = (f"`tab{doctype}`.`{field}`" for field in SIDE_RECORDS[doctype])
+	protected = ("Employee", *DOCUMENTS)
+	seen = [f"{document_type} is null", f"{document_type} not in ({_quoted(protected)})"]
+
+	own = _own(user)
+	others = {}  # several document types share the people who see them
+	# Not every document type is installed with every version of Frappe HR.
+	for parent in sorted(frappe.get_all("DocType", filters={"name": ("in", protected)}, pluck="name")):
+		rule = approved_employees if parent == "Employee" else DOCUMENTS[parent]
+		if rule not in others:
+			others[rule] = rule(user)
+		if not own | others[rule]:
+			continue
+		condition = (
+			_in("Employee", "name", own | others[rule])
+			if parent == "Employee"
+			else _document_condition(parent, own, others[rule])
+		)
+		seen.append(
+			f"({document_type} = {frappe.db.escape(parent)} and exists (select 1 from `tab{parent}`"
+			f" where `tab{parent}`.`name` = {document_name} and {condition}))"
+		)
+
+	# A document that was shared with the user stays open, as in its own list.
+	shared = {}
+	for share in frappe.get_all(
+		"DocShare",
+		filters={"share_doctype": ("in", protected), "read": 1},
+		or_filters={"user": user} if user == "Guest" else {"user": user, "everyone": 1},
+		fields=["share_doctype", "share_name"],
+	):
+		shared.setdefault(share.share_doctype, set()).add(share.share_name)
+	for parent, names in sorted(shared.items()):
+		seen.append(f"({document_type} = {frappe.db.escape(parent)} and {document_name} in ({_quoted(names)}))")
+
+	return "(" + " or ".join(seen) + ")"
+
+
+@frappe.whitelist()
+def get_tagged_docs(doctype: str, tag: str):
+	"""Answers in place of frappe.desk.doctype.tag.tag.get_tagged_docs (see hooks.py).
+
+	Frappe reads the tags on every record of a document type the user may read, so a tag on a
+	colleague's employee record or HR document named that record. For these document types the answer
+	comes from the list, which holds only the records the user sees. Every other document type is
+	answered by Frappe itself.
+	"""
+	if doctype not in ("Employee", *DOCUMENTS):
+		return frappe_get_tagged_docs(doctype, tag)
+	frappe.has_permission(doctype, throw=True)
+	tagged = frappe.get_list(doctype, filters={"_user_tags": ["like", tag]}, as_list=True, limit_page_length=0)
+	return tuple(tuple(row) for row in tagged)
+
+
+def _quoted(values):
+	return ", ".join(frappe.db.escape(value) for value in sorted(values))
 
 
 def _in(doctype, fieldname, employees):
