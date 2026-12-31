@@ -164,6 +164,10 @@ class TestGetUnmarkedDays(FrappeTestCase):
 
 
 class TestGetUnmarkedRange(FrappeTestCase):
+	def setUp(self):
+		# The employee is made up. Without this, get_unmarked_range takes them for one who does not record time.
+		self.enterContext(patch("hr_addon.hr_addon.doctype.workday.workday.tracks_time", return_value=True))
+
 	# get_unmarked_range: returns empty list when employee has no weekly working hours.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.get_list", return_value=[])
 	@patch(
