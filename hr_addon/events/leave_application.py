@@ -1,10 +1,11 @@
 import frappe
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from frappe import _
 from datetime import datetime, timedelta
 
 from frappe.utils import add_days, flt, get_time, getdate
 
-from hr_addon.events.overtime_ledger import get_employee_overtime_balance, is_overtime_ledger_enabled
+from hr_addon.events.overtime_ledger import is_overtime_ledger_enabled, overtime_balance_of_year
 from hr_addon.hr_addon.doctype.overtime_ledger_entry.overtime_ledger_entry import make_ole_entry
 from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
 
@@ -15,6 +16,10 @@ def validate_leave_application(doc, method=None):
 	Check if employee has sufficient overtime balance for leave types that deduct from overtime.
 	"""
 	if frappe.flags.get("skip_overtime_leave_validation"):
+		return
+
+	# A request can always be rejected, whatever is left on the overtime ledger.
+	if doc.status in ("Rejected", "Cancelled"):
 		return
 
 	if not is_overtime_ledger_enabled():
@@ -29,7 +34,7 @@ def validate_leave_application(doc, method=None):
 	if not is_deducted:
 		return
 
-	balance_info = get_employee_overtime_balance(doc.employee)
+	balance_info = overtime_balance_of_year(doc.employee, doc.from_date)
 	current_balance = flt(balance_info.get("balance"))
 
 	employee_default_work_hour = get_employee_default_work_hour(
@@ -108,7 +113,10 @@ def reduce_overtime_on_leave_submit(doc, method=None):
 
 
 def _cancel_attendance_for_ot_leave_period(doc):
-	"""Cancel submitted Attendance for each Workday in the leave period (reverses OLE on Attendance)."""
+	"""Cancel submitted Attendance of this leave for each Workday in the period (reverses OLE on Attendance).
+
+	The other half of the day, or the hours worked, may have been restored already and stay.
+	"""
 	d = getdate(doc.from_date)
 	end = getdate(doc.to_date)
 	cancelled_count = 0
@@ -120,7 +128,9 @@ def _cancel_attendance_for_ot_leave_period(doc):
 		)
 		if wn:
 			att_name = frappe.db.get_value("Workday", wn, "attendance")
-			if att_name and frappe.db.get_value("Attendance", att_name, "docstatus") == 1:
+			if att_name and frappe.db.exists(
+				"Attendance", {"name": att_name, "docstatus": 1, "leave_application": doc.name}
+			):
 				try:
 					frappe.get_doc("Attendance", att_name).cancel()
 					cancelled_count += 1
@@ -186,7 +196,7 @@ def reverse_workday_leave_ole(workday_name, silent=True):
 			"Workday", workday_name, "custom_overtime_ledger_entry", None, update_modified=False
 		)
 
-	frappe.db.commit()
+	commit_unless_in_hook()
 
 	if not silent:
 		frappe.msgprint(
@@ -248,7 +258,7 @@ def restore_overtime_on_leave_cancel(doc, method=None):
 		}, allow_when_disabled=True)
 
 		frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-		frappe.db.commit()
+		commit_unless_in_hook()
 
 		frappe.msgprint(
 			_("Reversal Overtime Ledger Entry created (restored {0} hours)").format(

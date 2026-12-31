@@ -122,14 +122,13 @@ add_custom_links = (fieldname, doctype, docname) => {
 	if (!docname || !cur_frm.fields_dict[fieldname]) {
 		return;
 	}
-	const doctype_url = doctype.replace(/ /g, "-").toLowerCase();
 	cur_frm.fields_dict[fieldname].$wrapper.html(
 		`<div class="form-group">
 			<div class="clearfix">
 				<label class="control-label" style="padding-right: 0px;">${doctype}</label>
 			</div>
 			<div class="control-input-wrapper">
-				<a class="control-value like-disabled-input" href="/app/${doctype_url}/${docname}">${docname}</a>
+				<a class="control-value like-disabled-input" href="${frappe.utils.get_form_link(doctype, docname)}">${docname}</a>
 			</div>
 		</div>`
 	);

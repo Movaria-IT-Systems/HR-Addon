@@ -3,7 +3,7 @@
 
 import frappe
 from frappe.model.document import Document
-from frappe.utils import getdate, flt
+from frappe.utils import flt, getdate, nowdate
 from frappe.model.naming import make_autoname
 from frappe import _
 
@@ -49,14 +49,8 @@ class WeeklyWorkingHours(Document):
 			frappe.qb.from_(wwh)
 			.select(wwh.name)
 			.where(
-				(
-					(wwh.valid_from <= filters["valid_from"])
-					& (wwh.valid_to >= filters["valid_to"])
-				)
-				| (
-					(wwh.valid_from >= filters["valid_from"])
-					& (wwh.valid_to <= filters["valid_to"])
-				)
+				(wwh.valid_from <= filters["valid_to"])
+				& (wwh.valid_to >= filters["valid_from"])
 			)
 			.where(wwh.employee == filters["employee"])
 			.where(wwh.docstatus == 1)
@@ -77,7 +71,8 @@ class WeeklyWorkingHours(Document):
 		sync_employee_working_hours(self.employee)
 
 	def on_cancel(self):
-		clear_employee_working_hours(self.employee)
+		# Hours for another period may still be valid.
+		sync_employee_working_hours(self.employee)
 
 
 def _get_latest_submitted_weekly_working_hours(employee):
@@ -103,26 +98,14 @@ def sync_employee_working_hours(employee):
 	frappe.db.set_value("Employee", employee, values, update_modified=False)
 
 
-def clear_employee_working_hours(employee):
-	if not employee:
-		return
-
-	frappe.db.set_value(
-		"Employee",
-		employee,
-		{
-			"custom_weekly_working_hours": None,
-			"custom_total_work_hours": 0,
-		},
-		update_modified=False,
-	)
-
-
 @frappe.whitelist()
 def get_latest_submitted_weekly_working_hours_for_employee(employee):
+	from hr_addon.api.access import assert_can_see_employee
+
 	if not employee:
 		return {"weekly_working_hours_entry": None, "total_work_hours": 0}
 
+	assert_can_see_employee(employee)
 	latest_entry = _get_latest_submitted_weekly_working_hours(employee)
 
 	return {
@@ -131,37 +114,35 @@ def get_latest_submitted_weekly_working_hours_for_employee(employee):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def set_from_to_dates():
-    # Ensure fiscal year data is present
-	FiscalYear = frappe.qb.DocType('Fiscal Year')
-	fiscal_year = (
-		frappe.qb.from_(FiscalYear)
-		.select(FiscalYear.year_start_date ,FiscalYear.year_end_date)
-		.where(FiscalYear.disabled == 0)
-	).run(as_dict=True)
+	"""Every year: the weekly hours of permanent employees stay valid until the end of the fiscal year.
 
-	if not fiscal_year:
-		frappe.throw("No active fiscal year found.")
-    
-	year_start_date = fiscal_year[0].year_start_date
-	year_end_date = fiscal_year[0].year_end_date
+	Only the latest record of an employee is extended. Earlier records keep their dates, because
+	they hold the hours of a finished period.
+	"""
+	from hr_addon.api.access import HR_ADMIN_ROLES
 
-	# Update the valid_from and valid_to fields
-	wwh = frappe.qb.DocType("Weekly Working Hours")
-	Employee = frappe.qb.DocType("Employee")
-
-	subquery = (
-		frappe.qb.from_(Employee)
-		.select(Employee.name)
-		.where(Employee.permanent == 1)
+	frappe.only_for(HR_ADMIN_ROLES)
+	today = nowdate()
+	year_end = frappe.db.get_value(
+		"Fiscal Year",
+		{"disabled": 0, "year_start_date": ["<=", today], "year_end_date": [">=", today]},
+		"year_end_date",
 	)
+	if not year_end:
+		frappe.throw(_("No active fiscal year found."))
 
-	update_query = (
-		frappe.qb.update(wwh)
-		.set(wwh.valid_from, year_start_date)
-		.set(wwh.valid_to, year_end_date)
-		.where(wwh.employee.isin(subquery))
-	).run()
+	permanent = frappe.get_all("Employee", filters={"permanent": 1, "status": "Active"}, pluck="name")
+	for employee in permanent:
+		latest = frappe.get_all(
+			"Weekly Working Hours",
+			filters={"employee": employee, "docstatus": 1},
+			fields=["name", "valid_to"],
+			order_by="valid_to desc",
+			limit=1,
+		)
+		if latest and getdate(latest[0].valid_to) < getdate(year_end):
+			frappe.db.set_value("Weekly Working Hours", latest[0].name, "valid_to", year_end)
 
 	frappe.db.commit()

@@ -8,11 +8,9 @@ from frappe.desk.reportview import get_filters_cond, get_match_cond
 from frappe.utils import cint, flt, get_datetime, getdate, nowdate, add_days
 from frappe.query_builder import Order
 from frappe.query_builder.functions import CombineDatetime
-from frappe.query_builder.functions import Locate
 from frappe.query_builder.functions import Sum
-from pypika import Case
 
-from hr_addon.events.overtime_ledger import get_reversal_entry_names_from_ole_rows
+from hr_addon.events.overtime_ledger import get_reversal_entry_names_from_ole_rows, year_start
 
 
 @frappe.whitelist()
@@ -107,7 +105,12 @@ def execute(filters=None):
 			balance_last_day = get_balance_at_date(employee, to_date_end, filters)
 			
 			# Calculate delta
-			delta = flt(balance_last_day - balance_first_day, precision)
+			# The balance starts at 0 every year, so the year-ends in between are added back.
+			year_ends = sum(
+				get_balance_at_date(employee, get_datetime(f"{year}-12-31 23:59:59"), filters)
+				for year in range(getdate(filters.from_date).year, getdate(filters.to_date).year)
+			)
+			delta = flt(balance_last_day - balance_first_day + year_ends, precision)
 			
 			# Row 1: Balance at end of first day
 			data.append({
@@ -170,6 +173,11 @@ def execute(filters=None):
 		# Use first OLE's balance_before from DB so opening matches ledger (avoids Sum(hour_variance) vs reversal logic mismatch)
 		if not filters.get("specific_date") and ole.employee not in opening_rows_added:
 			opening_balance = flt(ole.balance_before, precision)
+			if year_start(ole.posting_datetime) != year_start(filters.from_date):
+				# The first entry is in a later year, which starts at 0 again.
+				opening_balance = flt(
+					get_balance_at_date(ole.employee, get_datetime(filters.from_date + " 00:00:00"), filters), precision
+				)
 			data.append({
 				"posting_date": filters.from_date,
 				"posting_datetime": get_datetime(filters.from_date + " 00:00:00"),
@@ -363,7 +371,7 @@ def get_columns(filters):
 
 
 def get_balance_at_date(employee, as_of_datetime, filters):
-	"""Get overtime balance for an employee at end of a specific date"""
+	"""Get overtime balance for an employee at end of a specific date, counted from 1 January"""
 	OLE = frappe.qb.DocType("Overtime Ledger Entry")
 	emp = frappe.qb.DocType("Employee")
 	
@@ -373,6 +381,7 @@ def get_balance_at_date(employee, as_of_datetime, filters):
 		.select(OLE.balance_after)
 		.where(OLE.employee == employee)
 		.where(OLE.posting_datetime <= as_of_datetime)
+		.where(OLE.posting_datetime >= year_start(as_of_datetime))
 		.where(OLE.is_cancelled == 0)
 		.where(emp.status == "Active")
 		.orderby(OLE.posting_datetime, order=Order.desc)
@@ -602,41 +611,14 @@ def get_employee_details(employees):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def employee_query(doctype, txt, searchfield, start, page_len, filters, as_dict=False):
-	"""Employee search query for MultiSelectList"""
-
-	if isinstance(filters, str):
-		filters = json.loads(filters)
-
-	# Use Query Builder
-	Employee = frappe.qb.DocType("Employee")
-	
-	# Build search pattern
-	search_pattern = f"%{txt}%"
-	
-	# Base query
-	query = (
-		frappe.qb.from_(Employee)
-		.select(Employee.name, Employee.employee_name)
-		.where(Employee.docstatus < 2)
-		.where(Employee.status == "Active")
-		.where(
-			(Employee.name.like(search_pattern)) | 
-			(Employee.employee_name.like(search_pattern))
-		)
+	"""Employee search query for MultiSelectList: only employees the user may read"""
+	return frappe.get_list(
+		"Employee",
+		filters={"status": "Active"},
+		or_filters={"name": ["like", f"%{txt}%"], "employee_name": ["like", f"%{txt}%"]},
+		fields=["name", "employee_name"],
+		order_by="employee_name asc",
+		limit_start=start,
+		limit_page_length=page_len,
+		as_list=not as_dict,
 	)
-	
-	# Add ordering using LOCATE for relevance
-	query = query.orderby(
-		Case()
-        .when(Locate(txt, Employee.name) > 0, Locate(txt, Employee.name))
-        .else_(99999)
-	).orderby(
-		Case()
-        .when(Locate(txt, Employee.employee_name) > 0, Locate(txt, Employee.employee_name))
-        .else_(99999)
-	).orderby(Employee.name)
-	
-	# Add limit and offset
-	query = query.limit(page_len).offset(start)
-	
-	return query.run(as_dict=as_dict)

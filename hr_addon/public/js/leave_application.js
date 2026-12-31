@@ -61,7 +61,7 @@ frappe.ui.form.on("Leave Application", {
 
 				frappe.call({
 					method: "hr_addon.events.overtime_ledger.get_employee_overtime_balance",
-					args: { employee: frm.doc.employee },
+					args: { employee: frm.doc.employee, year_of: frm.doc.from_date },
 					callback(res) {
 						if (!res.message) {
 							return;

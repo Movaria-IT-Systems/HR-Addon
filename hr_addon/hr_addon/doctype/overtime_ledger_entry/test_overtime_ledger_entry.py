@@ -17,13 +17,17 @@ from hr_addon.events.attendance import (
 	get_ole_hour_variance_for_attendance,
 )
 from hr_addon.hr_addon.doctype.workday.workday import create_attendace_record
+from hr_addon.events.ignore_new_year import ignore_new_year
 from hr_addon.events.leave_application import validate_leave_application
 from hr_addon.events.overtime_ledger import (
 	REVERSAL_REMARK_MARKER,
+	_chain_lock_name,
 	get_employee_overtime_balance,
 	get_previous_balance,
 	get_reversal_entry_names_from_ole_rows,
 	is_reversal_ledger_row,
+	overtime_chain_lock,
+	schedule_chain_rebuild,
 )
 from hr_addon.hr_addon.report.overtime_ledger.overtime_ledger import get_balance_at_date
 
@@ -40,6 +44,9 @@ class TestOvertimeLedgerEntry(FrappeTestCase):
 	def tearDownClass(cls):
 		super().tearDownClass()
 		frappe.flags.in_import = False
+
+	def setUp(self):
+		ignore_new_year(self)
 
 	def tearDown(self):
 		frappe.db.rollback()
@@ -598,9 +605,71 @@ class TestOvertimeLedgerEntry(FrappeTestCase):
 		)
 		self.assertAlmostEqual(flt(ole_early.balance_after), 5.0, places=4)
 
+		# Later rows are rebuilt when the transaction commits. Up to Frappe 15 the
+		# insert hook commits by itself, on Frappe 16 the request does.
+		frappe.db.commit()
 		ole_late.reload()
 		self.assertAlmostEqual(flt(ole_late.balance_before), 5.0, places=4)
 		self.assertAlmostEqual(flt(ole_late.balance_after), 8.0, places=4)
+
+	def test_rebuild_after_commit_repairs_a_chain_written_in_parallel(self):
+		"""Two days written at once: the later row's balance missed the earlier one until the rebuild."""
+		self._ensure_open_period_for_ole()
+		employee = make_employee(
+			f"ole_parallel_{uuid.uuid4().hex[:10]}@test.local",
+			company="_Test Company",
+		)
+		# In the past, so the employee's balance "as of now" includes both rows.
+		day_one = add_days(getdate(), -10)
+		day_two = add_days(getdate(), -9)
+		ole_one = make_ole_entry(
+			{
+				"employee": employee,
+				"posting_date": day_one,
+				"posting_time": "17:00:00",
+				"hour_variance": 2,
+				"voucher_type": "Attendance",
+				"voucher_no": self._insert_seed_attendance(employee, day_one),
+			}
+		)
+		ole_two = make_ole_entry(
+			{
+				"employee": employee,
+				"posting_date": day_two,
+				"posting_time": "17:00:00",
+				"hour_variance": 1.5,
+				"voucher_type": "Attendance",
+				"voucher_no": self._insert_seed_attendance(employee, day_two),
+			}
+		)
+		# What the second worker stored when it could not see day one yet.
+		frappe.db.set_value(
+			"Overtime Ledger Entry", ole_two.name, {"balance_before": 0, "balance_after": 1.5}, update_modified=False
+		)
+
+		schedule_chain_rebuild(employee, ole_one.posting_datetime)
+		schedule_chain_rebuild(employee, ole_two.posting_datetime)
+		frappe.db.commit()
+
+		ole_two.reload()
+		self.assertAlmostEqual(flt(ole_two.balance_before), 2.0, places=4)
+		self.assertAlmostEqual(flt(ole_two.balance_after), 3.5, places=4)
+		self.assertAlmostEqual(
+			flt(frappe.db.get_value("Employee", employee, "custom_current_overtime_hours")), 3.5, places=4
+		)
+		self.assertFalse(frappe.flags.get("hr_addon_overtime_rebuilds"))
+
+	def test_chain_lock_is_held_across_commits_and_released(self):
+		employee = "HR-EMP-LOCK-TEST"
+		name = _chain_lock_name(employee)
+		self.assertLessEqual(len(name), 64)
+		with overtime_chain_lock(employee):
+			frappe.db.commit()
+			self.assertTrue(frappe.db.sql("SELECT IS_USED_LOCK(%s)", (name,))[0][0])
+		self.assertIsNone(frappe.db.sql("SELECT IS_USED_LOCK(%s)", (name,))[0][0])
+
+	def test_chain_lock_names_differ_per_employee(self):
+		self.assertNotEqual(_chain_lock_name("HR-EMP-00001"), _chain_lock_name("HR-EMP-00002"))
 
 	def test_get_previous_balance_ignores_cancelled_and_reversal_rows(self):
 		"""Running balance helper skips cancelled originals and explicit reversal rows."""
@@ -710,6 +779,9 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 	def tearDownClass(cls):
 		super().tearDownClass()
 		frappe.flags.in_import = False
+
+	def setUp(self):
+		ignore_new_year(self)
 
 	def tearDown(self):
 		frappe.db.rollback()
@@ -822,7 +894,8 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 			{
 				"employee": employee,
 				"posting_date": posting_date,
-				"posting_time": "08:00:00",
+				# Start of day: the balance "as of now" must include it at any time of day.
+				"posting_time": "00:00:00",
 				"hour_variance": hours,
 				"target_hours": 0,
 				"actual_hours": hours,
@@ -1164,6 +1237,8 @@ class TestLeaveApplicationOvertimeLedger(FrappeTestCase):
 		la_doc = frappe.get_doc("Leave Application", la.name)
 		la_doc.flags.ignore_permissions = True
 		la_doc.cancel()
+		# The balance is rebuilt at the commit, see test_backdated_ole_reposts_later_entry_balances.
+		frappe.db.commit()
 
 		self.assertEqual(frappe.db.get_value("Attendance", att.name, "docstatus"), 2)
 		self.assertEqual(frappe.db.get_value("Overtime Ledger Entry", ole_name, "is_cancelled"), 1)

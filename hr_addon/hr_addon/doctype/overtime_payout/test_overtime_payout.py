@@ -3,24 +3,15 @@
 """Tests for Overtime Payout submit/cancel and resulting Overtime Ledger entries."""
 
 import uuid
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, flt, getdate
 from erpnext.setup.doctype.employee.test_employee import make_employee
 
+from hr_addon.events.ignore_new_year import ignore_new_year
 from hr_addon.events.overtime_ledger import get_employee_overtime_balance
-
-
-def _overtime_payout_naming_series():
-	field = frappe.get_meta("Overtime Payout").get_field("naming_series")
-	if not field or not field.options:
-		return None
-	for line in field.options.split("\n"):
-		s = line.strip()
-		if s:
-			return s
-	return None
 
 
 class TestOvertimePayout(FrappeTestCase):
@@ -34,8 +25,18 @@ class TestOvertimePayout(FrappeTestCase):
 		super().tearDownClass()
 		frappe.flags.in_import = False
 
+	def setUp(self):
+		ignore_new_year(self)
+		# Submit and cancel of a payout commit on their way (overtime_payout.py, and the rebuild of the
+		# balances). Held back for the length of a test, so that the rollback in tearDown takes back the
+		# payouts, employees, ledger entries and settings, and the tests can run on any site.
+		self.enterContext(patch("frappe.db.commit"))
+		self.payouts = []
+
 	def tearDown(self):
 		frappe.db.rollback()
+		# A commit on the way would have kept them.
+		self.assertEqual([name for name in self.payouts if frappe.db.exists("Overtime Payout", name)], [])
 
 	def _set_frozen_past(self):
 		doc = frappe.get_single("HR Addon Settings")
@@ -44,14 +45,13 @@ class TestOvertimePayout(FrappeTestCase):
 		doc.save()
 
 	def _submit_payout(self, employee, posting_date, purpose, hours_seconds):
-		"""Create and submit Overtime Payout with given Duration (seconds); returns payout doc."""
-		series = _overtime_payout_naming_series()
-		if not series:
-			self.skipTest("Overtime Payout has no naming series options on this site")
+		"""Create and submit Overtime Payout with given Duration (seconds); returns payout doc.
+
+		No naming series is given: the document must get the one of the doctype, as on the desk form.
+		"""
 		payout = frappe.get_doc(
 			{
 				"doctype": "Overtime Payout",
-				"naming_series": series,
 				"employee": employee,
 				"posting_date": posting_date,
 				"posting_time": "11:00:00",
@@ -62,6 +62,7 @@ class TestOvertimePayout(FrappeTestCase):
 		)
 		payout.flags.ignore_permissions = True
 		payout.insert()
+		self.payouts.append(payout.name)
 		payout.submit()
 		return payout
 
@@ -78,6 +79,19 @@ class TestOvertimePayout(FrappeTestCase):
 		)
 		self.assertTrue(row and row.name)
 		return row
+
+	def test_overtime_payout_is_named_by_the_series_of_the_doctype(self):
+		"""The form offers one series and fills it in, so a payout can be saved without choosing one."""
+		field = frappe.get_meta("Overtime Payout").get_field("naming_series")
+		self.assertEqual((field.options, field.default), ("HR-OTP-.YYYY.-", "HR-OTP-.YYYY.-"))
+		self._set_frozen_past()
+		employee = make_employee(
+			f"ole_payout_series_{uuid.uuid4().hex[:10]}@test.local",
+			company="_Test Company",
+		)
+		payout = self._submit_payout(employee, add_days(getdate(), 2), "Pay-out", 3600)
+		self.assertRegex(payout.name, r"^HR-OTP-\d{4}-\d{5}$")
+		self.assertEqual(payout.docstatus, 1)
 
 	def test_overtime_payout_submit_creates_active_ole_positive_adjustment(self):
 		"""Positive Adjustment payout increases overtime balance → OLE hour_variance positive (hours as Duration seconds)."""

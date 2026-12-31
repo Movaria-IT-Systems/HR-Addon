@@ -1,4 +1,5 @@
 import frappe
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from frappe import _
 from hr_addon.hr_addon.doctype.overtime_ledger_entry.overtime_ledger_entry import make_ole_entry
 from frappe.utils import flt, get_time, getdate
@@ -38,6 +39,19 @@ def get_effective_ole_target_hours(target_hours, employee=None, log_date=None):
 	return target / 2 if target > 0 else target
 
 
+def _is_half_day_holiday(log_date):
+	from hr_addon.hr_addon.doctype.workday.workday import is_half_day_holiday
+
+	return bool(is_half_day_holiday(log_date))
+
+
+def _weekly_hours_of(employee, log_date):
+	from hr_addon.hr_addon.doctype.workday.workday import get_employee_default_work_hour
+
+	row = get_employee_default_work_hour(employee, log_date, skip_workday_if_no_weekly_hours=True)
+	return flt(row.hours) if row else 0
+
+
 def get_ole_hour_variance_for_attendance(
 	status=None,
 	leave_type=None,
@@ -72,6 +86,7 @@ def get_ole_hour_variance_for_attendance(
 				"from_date": ("<=", log_date),
 				"to_date": (">=", log_date),
 				"docstatus": 1,
+				"status": "Approved",
 			},
 		)
 		if la:
@@ -80,6 +95,9 @@ def get_ole_hour_variance_for_attendance(
 		"Leave Type", lt, "custom_is_deducted_from_overtime_ledger"
 	):
 		return standard
+	if log_date and employee and _is_half_day_holiday(log_date):
+		# The day only has half of its hours. The leave takes all of them, so nothing is left to work.
+		return actual - _weekly_hours_of(employee, log_date) / 2
 	hv = flt(custom_hour_variance) if custom_hour_variance is not None else standard
 	return -(flt(target) - hv)
 
@@ -158,7 +176,7 @@ def create_overtime_ledger_entry_on_attendance_submit(doc, method=None):
 			frappe.db.set_value("Attendance", doc.name, "custom_overtime_ledger_entry", 
 								overtime_ledger_entry.name, update_modified=False)
 			
-			frappe.db.commit()
+			commit_unless_in_hook()
 			
 			# Show appropriate message based on positive or negative variance
 			if hour_variance > 0:
@@ -239,11 +257,11 @@ def reverse_attendance_overtime_ledger_entry(attendance_name, silent=False):
 
 	if not reversal_ole:
 		frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-		frappe.db.commit()
+		commit_unless_in_hook()
 		return True
 
 	frappe.db.set_value("Overtime Ledger Entry", original_ole.name, "is_cancelled", 1, update_modified=True)
-	frappe.db.commit()
+	commit_unless_in_hook()
 
 	if not silent:
 		frappe.msgprint(
@@ -293,7 +311,7 @@ def clear_workday_reference_on_attendance_trash(doc, method=None):
 		pass
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def delete_workday_and_workday_creation_log_on_attendance_cancel(doc, method=None):
 	"""Delete linked Workday and Workday Creation Log when Attendance is cancelled."""
 	import json
@@ -301,8 +319,14 @@ def delete_workday_and_workday_creation_log_on_attendance_cancel(doc, method=Non
 	if isinstance(doc, str):
 		doc = json.loads(doc)
 
-	workday_name = doc.get("custom_workday") if isinstance(doc, dict) else getattr(doc, "custom_workday", None)
 	attendance_name = doc.get("name") if isinstance(doc, dict) else doc.name
+	if not isinstance(attendance_name, str) or not frappe.db.exists("Attendance", attendance_name):
+		return {"error": "Attendance not found"}
+	# The Workday to delete comes from the stored Attendance, not from the client.
+	attendance = frappe.get_doc("Attendance", attendance_name)
+	if not frappe.has_permission("Attendance", "cancel", attendance):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	workday_name = attendance.get("custom_workday")
 
 	if not workday_name:
 		return {"error": "No workday found"}

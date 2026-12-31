@@ -1,11 +1,18 @@
+import hashlib
+from contextlib import contextmanager
+from functools import partial
+
 import frappe
 from frappe import _
-from frappe.utils import now, flt, get_time, getdate, cint
+from frappe.utils import now, flt, get_datetime, get_time, getdate, cint
 from frappe.query_builder import Order
 from frappe.query_builder.functions import Count
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 
 # Written by reverse_attendance_overtime_ledger_entry, reverse_workday_leave_ole, etc.
 REVERSAL_REMARK_MARKER = "Reversal of"
+CHAIN_LOCK_TIMEOUT = 60
+_PENDING_REBUILDS = "hr_addon_overtime_rebuilds"
 
 
 def is_overtime_ledger_enabled():
@@ -20,6 +27,15 @@ def require_overtime_ledger_enabled(message=None):
 			message
 			or _("Enable Overtime Ledger Feature in HR Addon Settings before using overtime ledger.")
 		)
+
+
+def year_start(day):
+	"""1 January of the year of `day`, a date, a datetime or a string.
+
+	Every calendar year starts with a balance of 0. The entries of earlier years stay, but
+	nothing is carried over. A late entry for December only changes the balance of December.
+	"""
+	return getdate(day).replace(month=1, day=1)
 
 
 def is_reversal_ledger_row(remarks):
@@ -91,28 +107,11 @@ def after_insert_overtime_ledger_entry(doc, method=None):
 			alert=True,
 			indicator="blue"
 		)
-		
-		# Run reposting immediately (not in background) to ensure it completes
-		# Background workers might not be running in development
-		try:
-			update_entries_after(
-				employee=doc.employee,
-				posting_date=doc.posting_date,
-				posting_time=doc.posting_time or "00:00:00"
-			)
-			frappe.msgprint(
-				_("Balance recalculation completed successfully"),
-				alert=True,
-				indicator="green"
-			)
-		except Exception as e:
-			frappe.log_error(title="Overtime Repost Failed", message=str(e))
-			frappe.msgprint(
-				_("Warning: Balance recalculation failed. Please trigger manual repost."),
-				alert=True,
-				indicator="orange"
-			)
-	
+
+	# Also for the newest entry: a worker writing another day of this employee at the
+	# same moment computed its balance without this row.
+	schedule_chain_rebuild(doc.employee, doc.posting_datetime)
+
 	# Always update the employee's current overtime balance
 	update_employee_overtime_balance(doc.employee)
 
@@ -123,17 +122,17 @@ def update_employee_overtime_balance(employee):
 	# Clear cache before reading to ensure fresh data
 	frappe.clear_cache(doctype="Overtime Ledger Entry")
 	
-	balance_info = get_employee_overtime_balance(employee)
+	balance_info = employee_overtime_balance(employee)
 	
 	frappe.db.set_value("Employee", employee, "custom_current_overtime_hours", balance_info.get("balance"), update_modified=False)
 	frappe.db.set_value("Employee", employee, "custom_overtime_ledger_entry", balance_info.get("last_entry"), update_modified=False)
-	frappe.db.commit()
+	commit_unless_in_hook()
 	
 
 
 def get_previous_balance(employee, before_datetime):
 	"""
-	Get the last overtime balance for an employee before a specific datetime
+	Get the last overtime balance for an employee before a specific datetime in the same year
 	Similar to get_previous_sle in Stock Ledger
 	
 	Excludes cancelled AND reversal entries to get the correct running balance
@@ -172,6 +171,7 @@ def get_previous_balance(employee, before_datetime):
 		)
 		.where(OLE.employee == employee)
 		.where(OLE.posting_datetime < before_datetime)
+		.where(OLE.posting_datetime >= year_start(before_datetime))
 		.orderby(OLE.posting_datetime, order=Order.desc)
 		.orderby(OLE.creation, order=Order.desc)
 	).run(as_dict=True)
@@ -225,6 +225,79 @@ def update_entries_after(employee, posting_date, posting_time=None):
 	updater.build()
 
 
+def _chain_lock_name(employee):
+	# MariaDB locks are server-wide and their names are limited to 64 characters.
+	key = f"{frappe.conf.db_name}:{employee}".encode()
+	return "hr_addon_ot_" + hashlib.md5(key).hexdigest()
+
+
+@contextmanager
+def overtime_chain_lock(employee):
+	"""Let one worker at a time rebuild the balances of this employee.
+
+	A database named lock, so it is held across the commits of a rebuild and
+	released if the worker dies.
+	"""
+	name = _chain_lock_name(employee)
+	acquired = frappe.db.sql("SELECT GET_LOCK(%s, %s)", (name, CHAIN_LOCK_TIMEOUT))[0][0]
+	if acquired != 1:
+		frappe.throw(
+			_("Overtime balances of {0} are being recalculated. Please try again in a minute.").format(employee)
+		)
+	try:
+		yield
+	finally:
+		frappe.db.sql("SELECT RELEASE_LOCK(%s)", (name,))
+
+
+def rebuild_overtime_chain(employee, posting_date, posting_time=None):
+	"""update_entries_after, one rebuild per employee at a time and on committed data.
+
+	Commits first: under REPEATABLE READ, rows read before the lock was granted
+	would hide entries that another worker committed while this one waited.
+	Do not call it while the transaction holds ledger rows that another rebuild may update.
+	"""
+	frappe.db.commit()
+	with overtime_chain_lock(employee):
+		update_entries_after(employee, posting_date, posting_time)
+
+
+def schedule_chain_rebuild(employee, posting_datetime):
+	"""Rebuild the employee's balances from `posting_datetime` once this transaction commits."""
+	if not employee or not posting_datetime:
+		return
+	posting_datetime = get_datetime(posting_datetime).strftime("%Y-%m-%d %H:%M:%S")
+	pending = frappe.flags.setdefault(_PENDING_REBUILDS, {})
+	if employee in pending:
+		pending[employee] = min(pending[employee], posting_datetime)
+		return
+	pending[employee] = posting_datetime
+	frappe.db.after_commit.add(partial(_run_pending_rebuild, employee))
+	frappe.db.after_rollback.add(partial(pending.pop, employee, None))
+
+
+def _run_pending_rebuild(employee):
+	posting_datetime = frappe.flags.setdefault(_PENDING_REBUILDS, {}).pop(employee, None)
+	if not posting_datetime:
+		return
+	posting_date, posting_time = posting_datetime.split(" ")
+	try:
+		rebuild_overtime_chain(employee, posting_date, posting_time)
+	except Exception:
+		# No rollback here: it would also drop the rebuilds queued for other employees.
+		frappe.log_error(
+			title="Overtime balance rebuild failed",
+			message=f"Employee {employee} from {posting_datetime}. Queued again.\n\n{frappe.get_traceback()}",
+		)
+		frappe.enqueue(
+			rebuild_overtime_chain,
+			queue="short",
+			employee=employee,
+			posting_date=posting_date,
+			posting_time=posting_time,
+		)
+
+
 class UpdateOvertimeBalanceAfter:
 	"""
 	Recalculate overtime balances after a transaction
@@ -259,12 +332,14 @@ class UpdateOvertimeBalanceAfter:
 		update_employee_overtime_balance(self.employee)
 	
 	def _entries_before_posting_datetime(self):
+		"""Entries of the same year only, because the balance starts at 0 every year."""
 		OLE = frappe.qb.DocType("Overtime Ledger Entry")
 		return (
 			frappe.qb.from_(OLE)
 			.select(OLE.name, OLE.hour_variance, OLE.voucher_no, OLE.is_cancelled, OLE.remarks)
 			.where(OLE.employee == self.employee)
 			.where(OLE.posting_datetime < self.posting_datetime)
+			.where(OLE.posting_datetime >= year_start(self.posting_datetime))
 			.orderby(OLE.posting_datetime, order=Order.asc)
 			.orderby(OLE.creation, order=Order.asc)
 		).run(as_dict=True)
@@ -315,8 +390,12 @@ class UpdateOvertimeBalanceAfter:
 				combined.append(e)
 		reversal_names = get_reversal_entry_names_from_ole_rows(combined)
 		OLE = frappe.qb.DocType("Overtime Ledger Entry")
+		start = year_start(self.posting_datetime)
 		# Process each entry
 		for entry in self.entries:
+			if year_start(entry.posting_datetime) != start:
+				start = year_start(entry.posting_datetime)
+				current_balance = 0.0
 			is_reversal = entry.name in reversal_names
 			is_cancelled = entry.is_cancelled == 1
 			
@@ -372,9 +451,22 @@ def calculate_overtime_balance(ole_doc):
 
 
 @frappe.whitelist()
-def get_employee_overtime_balance(employee, as_of_date=None):
+def get_employee_overtime_balance(employee, as_of_date=None, year_of=None):
+	"""Overtime balance for the employee, their approvers and HR.
+
+	`year_of`: a day. When it is in another year, the balance of that year is returned.
 	"""
-	Get current or historical overtime balance for an employee
+	from hr_addon.api.access import assert_can_see_employee
+
+	assert_can_see_employee(employee)
+	if year_of and not as_of_date:
+		return overtime_balance_of_year(employee, year_of)
+	return employee_overtime_balance(employee, as_of_date)
+
+
+def employee_overtime_balance(employee, as_of_date=None):
+	"""
+	Get current or historical overtime balance for an employee, counted from 1 January of that year
 	
 	Args:
 		employee: Employee ID
@@ -409,6 +501,7 @@ def get_employee_overtime_balance(employee, as_of_date=None):
 		.select(OLE.name, OLE.balance_after, OLE.posting_datetime)
 		.where(OLE.employee == employee)
 		.where(OLE.posting_datetime <= as_of_datetime)
+		.where(OLE.posting_datetime >= year_start(as_of_datetime))
 		.where(OLE.is_cancelled == 0)
 		.orderby(OLE.posting_datetime, order=Order.desc)
 		.orderby(OLE.creation, order=Order.desc)
@@ -433,6 +526,35 @@ def get_employee_overtime_balance(employee, as_of_date=None):
 		}
 
 
+def overtime_balance_of_year(employee, day=None):
+	"""The balance now, or the one at the end of the year of `day` when that is another year."""
+	if day and getdate(day).year != getdate().year:
+		return employee_overtime_balance(employee, f"{getdate(day).year}-12-31")
+	return employee_overtime_balance(employee)
+
+
+def overtime_per_year(employee, before_year):
+	"""{year: hours} from the ledger, for the years before `before_year`.
+
+	Summed from the hours, not read from the balances: entries in the frozen period are never
+	recalculated and may still carry hours of the year before.
+	"""
+	rows = frappe.get_all(
+		"Overtime Ledger Entry",
+		filters={"employee": employee, "posting_date": ["<", f"{before_year}-01-01"]},
+		fields=["name", "posting_date", "hour_variance", "voucher_no", "is_cancelled", "remarks"],
+		ignore_permissions=True,
+	)
+	reversals = get_reversal_entry_names_from_ole_rows(rows)
+	totals = {}
+	for row in rows:
+		if cint(row.is_cancelled) or row.name in reversals:
+			continue
+		year = getdate(row.posting_date).year
+		totals[year] = totals.get(year, 0.0) + flt(row.hour_variance)
+	return totals
+
+
 @frappe.whitelist()
 def get_overtime_ledger_entries(employee, from_date=None, to_date=None, limit=100):
 	"""
@@ -447,6 +569,9 @@ def get_overtime_ledger_entries(employee, from_date=None, to_date=None, limit=10
 	Returns:
 		list: List of overtime ledger entries with running balance
 	"""
+	from hr_addon.api.access import assert_can_see_employee
+
+	assert_can_see_employee(employee)
 	# Use Query Builder
 	OLE = frappe.qb.DocType("Overtime Ledger Entry")
 	
@@ -491,7 +616,7 @@ def get_overtime_ledger_entries(employee, from_date=None, to_date=None, limit=10
 	return entries
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def repost_overtime_for_employee(employee, from_date):
 	"""
 	Manually trigger reposting of overtime balances for an employee
@@ -504,11 +629,14 @@ def repost_overtime_for_employee(employee, from_date):
 	Returns:
 		dict: Status message
 	"""
+	from hr_addon.api.access import HR_ADMIN_ROLES
+
+	frappe.only_for(HR_ADMIN_ROLES)
 	try:
-		update_entries_after(employee, from_date, "00:00:00")
+		rebuild_overtime_chain(employee, from_date, "00:00:00")
 		
 		# Get updated balance
-		balance_info = get_employee_overtime_balance(employee)
+		balance_info = employee_overtime_balance(employee)
 		
 		frappe.msgprint(
 			_("Successfully reposted overtime entries for {0}. Current balance: {1} hours").format(

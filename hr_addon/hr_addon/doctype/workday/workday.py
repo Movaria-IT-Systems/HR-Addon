@@ -10,6 +10,9 @@ from frappe.query_builder import DocType
 from pypika import Order
 from pypika.functions import Date
 from hrms.hr.utils import get_holiday_dates_for_employee
+from hr_addon.hr_addon.holiday_lists import holiday_list_on
+from hr_addon.hr_addon.time_tracking import tracks_time
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 from hr_addon.events.attendance import (
 	get_effective_ole_target_hours,
 	get_ole_hour_variance_for_attendance,
@@ -86,17 +89,18 @@ class Workday(Document):
 				"skip_auto_attendance": employee_checkin.get("skip_auto_attendance"),
 			})
 
+	def _approved_leave(self):
+		"""Approved leave of the day. Compensatory leave is handled in date_is_in_comp_off."""
+		compensatory = frappe.get_all("Leave Type", filters={"is_compensatory": 1}, pluck="name")
+		return [
+			row
+			for row in approved_leave_on(self.employee, self.log_date)
+			if row.leave_type not in compensatory
+		]
+
 	def _get_submitted_leave_application_name(self):
-		filters = {
-			"employee": self.employee,
-			"from_date": ("<=", self.log_date),
-			"to_date": (">=", self.log_date),
-			"docstatus": 1,
-		}
-		leave_types = frappe.get_all("Leave Type", filters={"is_compensatory": 1}, pluck="name")
-		if leave_types:
-			filters["leave_type"] = ["not in", leave_types]
-		return frappe.db.exists("Leave Application", filters)
+		rows = self._approved_leave()
+		return rows[0].name if rows else None
 
 	def _active_leave_includes_holiday(self):
 		leave_application = self._get_submitted_leave_application_name()
@@ -108,24 +112,25 @@ class Workday(Document):
 		return bool(frappe.db.get_value("Leave Type", leave_type, "include_holiday"))
 
 	def set_status_for_leave_application(self):
-		leave_application = self._get_submitted_leave_application_name()
-		if leave_application:
-			half_day, half_day_date = frappe.db.get_value("Leave Application", leave_application, ["half_day", "half_day_date"])
-			
-			# Apply half-day logic only if this specific date is the half day
-			# For single-day leaves, half_day_date is None
-			is_half_day_for_this_date = half_day and (not half_day_date or getdate(half_day_date) == getdate(self.log_date))
-			
-			if is_half_day_for_this_date:
-				self.target_hours = self.target_hours / 2
-				self.expected_break_hours = self.expected_break_hours / 2
+		leave = self._approved_leave()
+		if leave:
+			# Two halves, such as vacation and sickness, make a full leave day.
+			if sum(row.part for row in leave) < 1:
+				# 24 and 31 December only have half of the hours, and the leave takes those.
+				share = 0 if is_half_day_holiday(self.log_date) else 0.5
+				self.target_hours = self.target_hours * share
+				self.expected_break_hours = self.expected_break_hours * share
 				if self.hours_worked == 0:
 					self.actual_working_hours = -self.target_hours
 				self.status = "Half Day"
 			else:
+				# A full leave day has no target. Punches on that day are kept,
+				# so the hours count above zero (overtime) and the day stays On Leave.
 				self.target_hours = 0
 				self.expected_break_hours = 0
-				self.actual_working_hours = 0
+				if not self.employee_checkins:
+					self.actual_working_hours = 0
+					self.hours_worked = 0
 				self.status = "On Leave"
 
 	def update_status(self):
@@ -141,10 +146,18 @@ class Workday(Document):
 		):
 			self.status = "Present"
 
+		if (
+			self.status == "Half Day"
+			and not self.employee_checkins
+			and not approved_leave_on(self.employee, self.log_date)
+		):
+			# Half a day of home office without check-ins: ask for them, as on any other day.
+			self.status = "Absent"
+
 		if not self.status:
 			if self.employee_checkins:
 				self.status = "Present"
-			elif date_is_in_holiday_list(self.employee, self.log_date):
+			elif is_non_working_day_for_employee(self.employee, self.log_date):
 				self.status = "Not Workday"
 			else:
 				leave_application = frappe.db.exists(
@@ -176,11 +189,11 @@ class Workday(Document):
 		):
 			return False
 		leave_application = self._get_submitted_leave_application_name()
-		leave_type = (
-			frappe.db.get_value("Leave Application", leave_application, "leave_type")
-			if leave_application
-			else None
-		)
+		if not leave_application:
+			# Without an approved leave there is nothing to revert: a Half Day coming from
+			# Attendance thresholds must keep its checkin hours.
+			return False
+		leave_type = frappe.db.get_value("Leave Application", leave_application, "leave_type")
 		return is_non_working_day_for_employee(self.employee, self.log_date, leave_type=leave_type)
 
 	def _apply_holiday_not_workday_fields(self):
@@ -237,17 +250,13 @@ class Workday(Document):
 		if not leave_types:
 			return
 
-		leave_application = frappe.db.exists(
-			"Leave Application", {
-				"employee": self.employee,
-				"from_date": ("<=", self.log_date),
-				"to_date": (">=", self.log_date),
-				"leave_type": ["in", leave_types],
-				"docstatus": 1
-			}
+		part = sum(
+			row.part for row in approved_leave_on(self.employee, self.log_date) if row.leave_type in leave_types
 		)
-
-		if leave_application:
+		if part and part < 1:
+			# The other half is worked, so the check-ins count.
+			self.status = "Half Day"
+		elif part:
 			self.hours_worked = 0.0
 			self.actual_working_hours = -self.target_hours
 			self.break_hours = 0.0
@@ -302,6 +311,9 @@ def get_month_map():
 @frappe.whitelist()
 def get_unmarked_days(employee, month, exclude_holidays=0):
 	import calendar
+	from hr_addon.api.access import assert_can_see_employee
+
+	assert_can_see_employee(employee)
 	month_map = get_month_map()	
 	today = get_datetime()	
 
@@ -362,6 +374,14 @@ def _cap_date_range_by_employee_dates(joining_date, relieving_date, from_day, to
 	return start_day, end_day
 
 
+def has_weekly_working_hours_for_date(employee, date):
+	"""True when submitted Weekly Working Hours hold an hours row for that weekday."""
+	return (
+		get_employee_default_work_hour(employee, date, skip_workday_if_no_weekly_hours=1)
+		is not None
+	)
+
+
 @frappe.whitelist()
 def get_unmarked_range(employee, from_day, to_day):
 	import json
@@ -375,17 +395,18 @@ def get_unmarked_range(employee, from_day, to_day):
 			employee_list = [employee]
 	else:
 		employee_list = employee if isinstance(employee, list) else [employee]
+
+	from hr_addon.api.access import assert_can_see_employee
+
+	for emp in employee_list:
+		assert_can_see_employee(emp)
+	# Without time tracking there is nothing to mark: no check-ins, no Workday.
+	employee_list = [emp for emp in employee_list if tracks_time(emp)]
+	if not employee_list:
+		return []
 	# If only one employee, use the old logic for backward compatibility
 	if len(employee_list) == 1:
 		single_employee = employee_list[0]
-		# weekly hours check
-		work_hours = get_employee_default_work_hour(
-			single_employee,
-			from_day,
-			skip_workday_if_no_weekly_hours=1
-			)
-		if work_hours is None:
-			return []
 		joining_date, relieving_date = frappe.get_cached_value("Employee", single_employee, ["date_of_joining", "relieving_date"])
 		
 		start_day, end_day = _cap_date_range_by_employee_dates(joining_date, relieving_date, from_day, to_day)
@@ -404,6 +425,10 @@ def get_unmarked_range(employee, from_day, to_day):
 		unmarked_days = []
 
 		for date in days_of_list:
+			# Weekly hours are checked per date: a weekday without an hours row must not
+			# discard the whole range for this employee.
+			if not has_weekly_working_hours_for_date(single_employee, date):
+				continue
 			date_time = get_datetime(date)
 			if date_time not in marked_days:
 				unmarked_days.append(date)
@@ -416,14 +441,6 @@ def get_unmarked_range(employee, from_day, to_day):
 	for emp in employee_list:
 		joining_date, relieving_date = frappe.get_cached_value("Employee", emp, ["date_of_joining", "relieving_date"])
 
-		work_hours = get_employee_default_work_hour(
-			emp,
-			from_day,
-			skip_workday_if_no_weekly_hours=1
-		)
-		if work_hours is None:
-			continue
-		
 		start_day, end_day = _cap_date_range_by_employee_dates(joining_date, relieving_date, from_day, to_day)
 
 		delta = date_diff(end_day, start_day)	
@@ -439,6 +456,8 @@ def get_unmarked_range(employee, from_day, to_day):
 		marked_days = [get_datetime(rcord.log_date) for rcord in rcords]
 
 		for date in days_of_list:
+			if not has_weekly_working_hours_for_date(emp, date):
+				continue
 			date_time = get_datetime(date)
 			if date_time not in marked_days:
 				all_unmarked_days.add(date)
@@ -623,6 +642,14 @@ def get_holiday_not_workday_log(aemployee, adate, employee_default_work_hour):
 
 
 @frappe.whitelist()
+def get_employee_log_for_workday(aemployee, adate):
+    """Punches and hours of one day for the Workday form."""
+    from hr_addon.api.access import assert_can_see_employee
+
+    assert_can_see_employee(aemployee)
+    return get_actual_employee_log(aemployee, adate)
+
+
 def get_actual_employee_log(aemployee, adate, skip_workday_if_no_weekly_hours=None):
     employee_checkins = get_employee_checkin(aemployee, adate)
     employee_default_work_hour = get_employee_default_work_hour(
@@ -718,7 +745,7 @@ def get_actual_employee_log(aemployee, adate, skip_workday_if_no_weekly_hours=No
     return new_workday
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def set_attendance_in_employee_checkins(employee_checkins, attendance):
 	if isinstance(employee_checkins, str):
 		import json
@@ -938,7 +965,12 @@ def get_workday(employee_checkins, employee_default_work_hour, no_break_hours):
     )
     
     attendance = employee_checkins[0].attendance if len(employee_checkins) > 0 else ""
-    status = frappe.db.get_value("Attendance", attendance, "status") if attendance else ""
+    # Only a submitted Attendance may dictate the status; cancelled ones are stale.
+    status = (
+        frappe.db.get_value("Attendance", {"name": attendance, "docstatus": 1}, "status")
+        if attendance
+        else ""
+    )
     if not status:
         status = "Present"
 
@@ -1034,7 +1066,7 @@ def is_non_working_day_for_employee(employee, date, leave_type=None):
 
 @frappe.whitelist()
 def date_is_in_holiday_list(employee, date):
-    holiday_list = frappe.get_cached_value("Employee", employee, "holiday_list")
+    holiday_list = holiday_list_on(employee, date)
     if not holiday_list:
         frappe.msgprint(_("Holiday list not set in {0}").format(employee))
         return False
@@ -1099,9 +1131,12 @@ def generate_workdays_scheduled_job():
 	generate_workdays_for_past_7_days_now()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def generate_workdays_for_past_7_days_now():
 	import time
+	from hr_addon.api.access import HR_ADMIN_ROLES
+
+	frappe.only_for(HR_ADMIN_ROLES)
 	start_time = time.time()
 	# Fetch setting value
 	hr_addon_settings = frappe.get_doc("HR Addon Settings")
@@ -1127,10 +1162,10 @@ def generate_workdays_for_past_7_days_now():
 		employees = frappe.db.get_list("Employee", filters={"status": "Active"})
 		
 		total_employees = 0
-		total_workdays_created = 0
-		total_workdays_failed = 0
+		employees_failed = 0
 		total_dates = 0
 		errors = []
+		queued_jobs = []
 		
 		for employee in employees:
 			try:
@@ -1178,7 +1213,8 @@ def generate_workdays_for_past_7_days_now():
 							"employee": employee_name,
 							"from_date": ("<=", date),
 							"to_date": (">=", date),
-							"docstatus": 1
+							"docstatus": 1,
+							"status": "Approved",
 						}
 						leave_types = frappe.get_all("Leave Type", filters={"is_compensatory": 1}, pluck="name")
 						if leave_types:
@@ -1209,19 +1245,17 @@ def generate_workdays_for_past_7_days_now():
 					"workdays_failed": 0
 				})
 
-				data = {
+				# Jobs are dispatched after the log has been saved so that their result
+				# counts cannot be overwritten by this function.
+				queued_jobs.append({
 					"employee": employee_name,
 					"unmarked_days": valid_unmarked_days,
 					"log_name": log_doc.name,  # Pass log name to background job
 					"skip_workday_if_no_weekly_hours": skip_if_no_weekly_hours
-				}
-				flag = "Create workday"
-
-				bulk_process_workdays_background(data, flag)
-				total_workdays_created += len(valid_unmarked_days)
+				})
 				
 			except Exception as e:
-				total_workdays_failed += 1
+				employees_failed += 1
 				error_msg = "Creating Workday, Got Error: {} while fetching unmarked days for: {}".format(str(e), employee_name)
 				errors.append(error_msg)
 				frappe.log_error(error_msg, "Error during fetching unmarked days")
@@ -1239,16 +1273,24 @@ def generate_workdays_for_past_7_days_now():
 		
 		log_doc.total_employees = total_employees
 		log_doc.total_dates_processed = total_dates
-		log_doc.workdays_created = total_workdays_created
-		log_doc.workdays_failed = total_workdays_failed
+		log_doc.workdays_failed = employees_failed
 		log_doc.duration = duration
-		log_doc.status = "Failed" if total_workdays_failed == total_employees else ("Partially Failed" if total_workdays_failed > 0 else "Completed")
+		# Workdays are created by the background jobs below, which report their own counts.
+		if not employees_failed:
+			log_doc.status = "Completed"
+		elif not total_employees:
+			log_doc.status = "Failed"
+		else:
+			log_doc.status = "Partially Failed"
 		
 		if errors:
 			log_doc.error_log = "\n\n".join(errors)
 		
 		log_doc.save(ignore_permissions=True)
 		frappe.db.commit()
+		
+		for data in queued_jobs:
+			bulk_process_workdays_background(data, "Create workday")
 		
 		frappe.logger().info(f"Workday generation completed. Log: {log_doc.name}, Duration: {duration:.2f}s")
 		
@@ -1299,6 +1341,34 @@ def has_valid_weekly_working_hours(employee, date):
 	return True if daily_hours else False 			
 
 
+def update_generation_log_counts(log_name, created, failed):
+	"""Report the real per-date result of a background job back to its Workday Generation Log."""
+	if not log_name or not (created or failed):
+		return
+
+	if not frappe.db.exists("Workday Generation Log", log_name):
+		return
+
+	GenerationLog = DocType("Workday Generation Log")
+	(
+		frappe.qb.update(GenerationLog)
+		.set(GenerationLog.workdays_created, GenerationLog.workdays_created + created)
+		.set(GenerationLog.workdays_failed, GenerationLog.workdays_failed + failed)
+		.where(GenerationLog.name == log_name)
+	).run()
+
+	if failed and frappe.db.get_value("Workday Generation Log", log_name, "status") == "Completed":
+		frappe.db.set_value(
+			"Workday Generation Log",
+			log_name,
+			"status",
+			"Partially Failed",
+			update_modified=False,
+		)
+
+	frappe.db.commit()
+
+
 def bulk_process_workdays_background(data,flag):
 	'''bulk workday processing'''
 	frappe.msgprint(_("Bulk operation is enqueued in background."), alert=True)
@@ -1310,9 +1380,12 @@ def bulk_process_workdays_background(data,flag):
 	)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def bulk_process_workdays(data,flag):
 	import json
+	from hr_addon.api.access import HR_ROLES
+
+	frappe.only_for(list(HR_ROLES))
 	if isinstance(data, str):
 		data = json.loads(data)
 	data = frappe._dict(data)
@@ -1331,6 +1404,11 @@ def bulk_process_workdays(data,flag):
 	for emp in employee_list:
 		if frappe.get_value('Employee', emp, 'status') != "Active":
 			frappe.throw(_("{0} is not active").format(frappe.get_desk_link('Employee', emp)))
+
+	untracked = [emp for emp in employee_list if not tracks_time(emp)]
+	employee_list = [emp for emp in employee_list if emp not in untracked]
+	if not employee_list:
+		frappe.throw(_("Time tracking is off for {0}.").format(", ".join(untracked)))
 
 	# If unmarked_days is not provided, generate it from date range
 	if not data.unmarked_days:
@@ -1354,6 +1432,8 @@ def bulk_process_workdays(data,flag):
 	skipped_by_employee = {}
 	created_by_employee = {}
 	existing_workdays = {}
+	created_count = 0
+	failed_count = 0
 
 	# Process workdays for each employee
 	for emp in employee_list:
@@ -1443,7 +1523,8 @@ def bulk_process_workdays(data,flag):
 					"employee": emp,
 					"from_date": ("<=", date),
 					"to_date": (">=", date),
-					"docstatus": 1
+					"docstatus": 1,
+					"status": "Approved",
 				}
 				leave_types = frappe.get_all("Leave Type", filters={"is_compensatory": 1}, pluck="name")
 				if leave_types:
@@ -1458,6 +1539,7 @@ def bulk_process_workdays(data,flag):
 					workday.log_date = get_datetime(date)
 					if flag == "Create workday":
 						workday.save()
+						created_count += 1
 						creation_log.workday = workday.name
 						if emp not in created_by_employee:
 							emp_name = frappe.get_value('Employee', emp, 'employee_name') 
@@ -1489,6 +1571,10 @@ def bulk_process_workdays(data,flag):
 
 			except Exception as e:
 				error_trace = traceback.format_exc()
+				failed_count += 1
+				# The failed date left the transaction dirty; roll back so the error can be
+				# logged and the remaining dates keep processing.
+				frappe.db.rollback()
 				message = _("Something went wrong in Workday Creation: {0}".format(str(e)))
 				frappe.log_error(message, "Error in bulk_process_workdays")
 				
@@ -1511,6 +1597,8 @@ def bulk_process_workdays(data,flag):
 						"traceback": error_trace
 					}).insert(ignore_permissions=True)
 					frappe.db.commit()
+
+	update_generation_log_counts(data.get("log_name"), created_count, failed_count)
 
 	formatted_missing_dates = []
 	for missing_date in sorted(all_missing_dates):
@@ -1538,31 +1626,43 @@ def is_leave_type_ot_deduct(leave_type):
 
 
 def get_submitted_leave_application(employee, log_date, require_ot_deduct=False):
-	"""Submitted approved Leave Application covering log_date."""
+	"""Submitted approved Leave Application covering log_date.
+
+	Where two halves share the day, the one that deducts from the overtime ledger counts, because
+	it books hours. `part` is the share of the day it takes.
+	"""
+	rows = [row for row in approved_leave_on(employee, log_date) if row.leave_type]
+	deducting = [row for row in rows if is_leave_type_ot_deduct(row.leave_type)]
+	rows = deducting if deducting or require_ot_deduct else rows
+	if not rows:
+		return None
+
+	return frappe._dict(
+		name=rows[0].name, leave_type=rows[0].leave_type, part=min(sum(row.part for row in rows), 1)
+	)
+
+
+def approved_leave_on(employee, log_date):
+	"""Approved Leave Applications covering the date, each with `part`: 0.5 for a half day, else 1.0."""
 	log_date = getdate(log_date)
-	la = frappe.db.exists(
+	rows = frappe.get_all(
 		"Leave Application",
-		{
+		filters={
 			"employee": employee,
 			"from_date": ("<=", log_date),
 			"to_date": (">=", log_date),
 			"docstatus": 1,
+			"status": "Approved",
 		},
+		fields=["name", "leave_type", "half_day", "half_day_date"],
+		order_by="creation",
+		ignore_permissions=True,
 	)
-	if not la:
-		return None
-
-	status = frappe.db.get_value("Leave Application", la, "status")
-	if status != "Approved":
-		return None
-
-	leave_type = frappe.db.get_value("Leave Application", la, "leave_type")
-	if not leave_type:
-		return None
-	if require_ot_deduct and not is_leave_type_ot_deduct(leave_type):
-		return None
-
-	return frappe._dict(name=la, leave_type=leave_type)
+	for row in rows:
+		# A single-day leave may have no half_day_date.
+		half = row.half_day and (not row.half_day_date or getdate(row.half_day_date) == log_date)
+		row.part = 0.5 if half else 1.0
+	return rows
 
 
 def _get_submitted_attendance_for_workday(doc):
@@ -1601,7 +1701,9 @@ def create_attendace_record(doc, method=None):
 
     att_status = None
     target_for_att = None
-    actual_for_att = None
+    # Without check-ins the Workday can show the missing hours as a negative number. The
+    # variance already subtracts the target, so they must not count twice.
+    actual_for_att = max(flt(getattr(doc, "actual_working_hours", 0)), 0.0)
     leave_info = None
 
     attendance_exists_early = frappe.db.exists(
@@ -1614,7 +1716,6 @@ def create_attendace_record(doc, method=None):
         target_for_att = get_effective_ole_target_hours(
             flt(doc.target_hours or 0), doc.employee, doc.log_date
         )
-        actual_for_att = flt(doc.actual_working_hours or 0)
         if doc.status == "Half Day":
             leave_info = get_submitted_leave_application(doc.employee, doc.log_date)
     elif doc.status == "On Leave":
@@ -1627,8 +1728,7 @@ def create_attendace_record(doc, method=None):
                 doc.employee, doc.log_date, skip_workday_if_no_weekly_hours=True
             )
             if edwh is not None:
-                target_for_att = flt(edwh.hours)
-                actual_for_att = 0.0
+                target_for_att = flt(edwh.hours) * leave_info.part
             else:
                 prev_target = None
                 if attendance_exists_early:
@@ -1654,12 +1754,10 @@ def create_attendace_record(doc, method=None):
                 if not flt(prev_target):
                     return
                 target_for_att = flt(prev_target)
-                actual_for_att = 0.0
         else:
             target_for_att = get_effective_ole_target_hours(
                 flt(doc.target_hours or 0), doc.employee, doc.log_date
             )
-            actual_for_att = flt(doc.actual_working_hours or 0)
     else:
         return
 
@@ -1707,10 +1805,13 @@ def _create_new_attendance(doc, hour_variance, att_status, target_for_att, actua
         row["leave_application"] = leave_info.name
         row["leave_type"] = leave_info.leave_type
     attendance = frappe.get_doc(row)
+    # The punch is saved by the employee. Attendance is a side effect of the
+    # workday, so it must not depend on that user being allowed to create one.
+    attendance.flags.ignore_permissions = True
     prev_mute_messages = getattr(frappe.flags, "mute_messages", False)
     frappe.flags.mute_messages = True
     try:
-        attendance.insert()
+        attendance.insert(ignore_permissions=True)
     finally:
         frappe.flags.mute_messages = prev_mute_messages
     # Always submit to trigger on_submit hook which creates OLE
@@ -1724,7 +1825,7 @@ def _create_new_attendance(doc, hour_variance, att_status, target_for_att, actua
         attendance.name,
         update_modified=True,
     )
-    frappe.db.commit()
+    commit_unless_in_hook()
 
     frappe.msgprint(
         _("{0} Attendance {1} created successfully").format(att_status, attendance.name),
@@ -1801,12 +1902,14 @@ def _handle_overtime_ledger(
         actual_hours=actual_for_att,
         custom_hour_variance=hour_variance,
     )
-    if not attendance.custom_overtime_ledger_entry:
+    # An Attendance that comes back after a cancel still names its reversed entry.
+    entry = attendance.custom_overtime_ledger_entry
+    if not entry or frappe.db.get_value("Overtime Ledger Entry", entry, "is_cancelled"):
         if ole_variance != 0:
             _create_overtime_ledger_entry(doc, attendance, ole_variance, target_for_att, actual_for_att)
         return
 
-    ole = frappe.get_doc("Overtime Ledger Entry", attendance.custom_overtime_ledger_entry)
+    ole = frappe.get_doc("Overtime Ledger Entry", entry)
 
     if ole.hour_variance != ole_variance:
         frappe.db.set_value(
@@ -1820,9 +1923,10 @@ def _handle_overtime_ledger(
             update_modified=True,
         )
 
-        from hr_addon.events.overtime_ledger import update_entries_after
+        from hr_addon.events.overtime_ledger import schedule_chain_rebuild, update_entries_after
 
         update_entries_after(doc.employee, doc.log_date)
+        schedule_chain_rebuild(doc.employee, f"{getdate(doc.log_date)} 00:00:00")
 
 
 def _create_overtime_ledger_entry(doc, attendance, hour_variance, target_for_att, actual_for_att):
@@ -1864,7 +1968,7 @@ def _create_overtime_ledger_entry(doc, attendance, hour_variance, target_for_att
         ole.name,
         update_modified=False,
     )
-    frappe.db.commit()
+    commit_unless_in_hook()
 
 
 def _resolve_attendance_for_workday_trash(doc):
@@ -1890,6 +1994,8 @@ def _resolve_attendance_for_workday_trash(doc):
 
 
 def cancel_attendance(doc, method=None):
+    from hr_addon.hr_addon.planned_days import restore_requested_attendance
+
     attendance_name = _resolve_attendance_for_workday_trash(doc)
     if attendance_name:
         try:
@@ -1907,6 +2013,8 @@ def cancel_attendance(doc, method=None):
             if attendance.docstatus == 1:
                 attendance.cancel()
                 frappe.db.set_value("Attendance", attendance.name, "custom_workday", None)
+                # Approved home office stays approved when the Workday is only made again.
+                restore_requested_attendance(doc.employee, doc.log_date, doc.log_date)
                 frappe.msgprint(
                     _("Attendance {0} has been cancelled and unlinked from this Workday").format(
                         attendance_name

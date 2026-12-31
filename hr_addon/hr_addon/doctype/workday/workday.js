@@ -75,7 +75,7 @@ var get_hours = function(frm){
 	let adate = frm.doc.log_date;
 	if(aemployee && adate){
 		frappe.call({
-			method:'hr_addon.hr_addon.doctype.workday.workday.get_actual_employee_log',
+			method:'hr_addon.hr_addon.doctype.workday.workday.get_employee_log_for_workday',
 			args:{aemployee:aemployee,adate:adate}
 		}).done((r)=>{
 			if (r.message && Object.keys(r.message).length > 0) {

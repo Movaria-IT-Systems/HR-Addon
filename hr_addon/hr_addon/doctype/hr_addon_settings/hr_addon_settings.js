@@ -4,6 +4,7 @@
 frappe.ui.form.on('HR Addon Settings', {
 	refresh: function(frm) {
 		seed_default_minimum_break_rules_in_form(frm);
+		add_outlook_buttons(frm);
 		frm.doc.__prev_overtime_frozen = frm.doc.overtime_frozen;
         frm.set_query("anniversary_notification_email_list", function () {
             return {
@@ -82,9 +83,6 @@ frappe.ui.form.on('HR Addon Settings', {
 	after_save: function(frm){
 		frm.doc.__repost_oles_after_save = 0;
 		frm.doc.__prev_overtime_frozen = frm.doc.overtime_frozen;
-		if (frm.doc.name_of_calendar_export_ics_file && frm.doc.name_of_calendar_export_ics_file.length < 24){
-			frappe.msgprint("The filename is less than 24 characters. Please, consider to have a longer filename or leave it empty to get a random filename.")
-		}
 	},
 
 	download_ics_file: function(frm){
@@ -120,6 +118,87 @@ frappe.ui.form.on('HR Addon Settings', {
 		});
 	}
 });
+
+function add_outlook_buttons(frm) {
+	const group = __("Outlook");
+
+	frm.add_custom_button(__("Test Access"), function () {
+		frappe.prompt(
+			{
+				fieldname: "mailbox",
+				fieldtype: "Data",
+				options: "Email",
+				label: __("Mailbox"),
+				reqd: 1,
+				description: __("Uses the saved access data. Nothing is written into the calendar."),
+			},
+			function ({ mailbox }) {
+				frappe.xcall("hr_addon.outlook.api.test_access", { mailbox }).then((result) => {
+					frappe.msgprint({
+						title: result.access ? __("Access works") : __("No access"),
+						message: [
+							result.access ? __("The calendar of {0} can be opened.", [frappe.utils.escape_html(mailbox)]) : "",
+							frappe.utils.escape_html(result.message),
+						].join(" "),
+						indicator: result.access ? "green" : "orange",
+					});
+				});
+			},
+			__("Test Access"),
+			__("Test")
+		);
+	}, group);
+
+	frm.add_custom_button(__("Preview"), function () {
+		frappe.xcall("hr_addon.outlook.api.preview").then(show_outlook_preview);
+	}, group);
+
+	if (frm.doc.outlook_enabled) {
+		frm.add_custom_button(__("Sync Now"), function () {
+			frappe.xcall("hr_addon.outlook.api.sync_now").then(() => {
+				frappe.show_alert({ message: __("The calendars are updated in the background."), indicator: "green" });
+			});
+		}, group);
+	}
+
+	frm.add_custom_button(__("Written Entries"), function () {
+		frappe.set_route("List", "Outlook Calendar Entry");
+	}, group);
+}
+
+function show_outlook_preview(rows) {
+	if (!rows.length) {
+		frappe.msgprint(__("There is nothing new to write with the saved settings."));
+		return;
+	}
+	const escape = frappe.utils.escape_html;
+	const body = rows
+		.map((row) => {
+			const days =
+				row.from_date === row.to_date
+					? frappe.datetime.str_to_user(row.from_date)
+					: `${frappe.datetime.str_to_user(row.from_date)} – ${frappe.datetime.str_to_user(row.to_date)}`;
+			const mailbox = row.mailbox
+				? escape(row.mailbox)
+				: `<span class="text-danger">${__("No user, will not be written")}</span>`;
+			return `<tr><td>${escape(row.employee_name)}</td><td>${days} ${row.part ? __(row.part) : ""}</td>
+				<td>${escape(row.title)}</td><td>${mailbox}</td></tr>`;
+		})
+		.join("");
+	const dialog = new frappe.ui.Dialog({
+		title: __("{0} entries would be written", [rows.length]),
+		size: "large",
+		fields: [{ fieldname: "rows", fieldtype: "HTML" }],
+	});
+	dialog.fields_dict.rows.$wrapper.html(
+		`<p class="text-muted">${__(
+			"Entries that the former leave tool has already written would be there twice. Tick Do Not Write to Outlook in those requests, or remove them there first."
+		)}</p><table class="table table-bordered"><thead><tr><th>${__("Employee")}</th><th>${__("Days")}</th><th>${__(
+			"Title in Outlook"
+		)}</th><th>${__("Mailbox")}</th></tr></thead><tbody>${body}</tbody></table>`
+	);
+	dialog.show();
+}
 
 function repost_all_overtime_ledger_entries(frm, employees = null) {
 	frappe.call({

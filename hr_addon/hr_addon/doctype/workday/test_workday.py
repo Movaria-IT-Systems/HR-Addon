@@ -164,12 +164,40 @@ class TestGetUnmarkedDays(FrappeTestCase):
 
 
 class TestGetUnmarkedRange(FrappeTestCase):
+	def setUp(self):
+		# The employee is made up. Without this, get_unmarked_range takes them for one who does not record time.
+		self.enterContext(patch("hr_addon.hr_addon.doctype.workday.workday.tracks_time", return_value=True))
+
 	# get_unmarked_range: returns empty list when employee has no weekly working hours.
+	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.get_list", return_value=[])
+	@patch(
+		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
+		return_value=(None, None),
+	)
 	@patch("hr_addon.hr_addon.doctype.workday.workday.get_employee_default_work_hour")
-	def test_get_unmarked_range_returns_empty_without_weekly_hours(self, mock_edwh):
+	def test_get_unmarked_range_returns_empty_without_weekly_hours(
+		self, mock_edwh, _mock_cached_value, _mock_get_list
+	):
 		mock_edwh.return_value = None
 		result = get_unmarked_range("HR-EMP-00001", "2026-06-01", "2026-06-07")
 		self.assertEqual(result, [])
+
+	# get_unmarked_range: one weekday without hours row must not discard the whole range.
+	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.get_list", return_value=[])
+	@patch(
+		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
+		return_value=(None, None),
+	)
+	@patch("hr_addon.hr_addon.doctype.workday.workday.get_employee_default_work_hour")
+	def test_get_unmarked_range_skips_only_dates_without_weekly_hours(
+		self, mock_edwh, _mock_cached_value, _mock_get_list
+	):
+		def work_hour_for_date(employee, date, skip_workday_if_no_weekly_hours=None):
+			return None if str(date) == "2026-06-01" else _make_default_work_hour()
+
+		mock_edwh.side_effect = work_hour_for_date
+		result = get_unmarked_range("HR-EMP-00001", "2026-06-01", "2026-06-03")
+		self.assertEqual(result, ["2026-06-02", "2026-06-03"])
 
 	# get_unmarked_range: returns dates in range without existing workdays.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.get_list")
@@ -715,22 +743,108 @@ class TestApplyHalfDayHolidayTargets(FrappeTestCase):
 class TestDateIsInHolidayList(FrappeTestCase):
 	# date_is_in_holiday_list: returns False when employee has no holiday list.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.msgprint")
-	@patch(
-		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
-		return_value=None,
-	)
+	@patch("hr_addon.hr_addon.doctype.workday.workday.holiday_list_on", return_value=None)
 	def test_date_is_in_holiday_list_without_holiday_list(self, _mock_cached, _mock_msgprint):
 		self.assertFalse(date_is_in_holiday_list("HR-EMP-00001", "2026-06-02"))
 
 	# date_is_in_holiday_list: returns True when date exists in employee holiday list.
 	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.qb.from_")
-	@patch(
-		"hr_addon.hr_addon.doctype.workday.workday.frappe.get_cached_value",
-		return_value="Test Holidays",
-	)
+	@patch("hr_addon.hr_addon.doctype.workday.workday.holiday_list_on", return_value="Test Holidays")
 	def test_date_is_in_holiday_list_when_date_is_holiday(self, _mock_cached, mock_from):
 		mock_from.return_value = _mock_qb_query_chain([{"holiday_date": "2026-06-02"}])
 		self.assertTrue(date_is_in_holiday_list("HR-EMP-00001", "2026-06-02"))
+
+	def test_follows_the_holiday_list_assigned_for_the_day(self):
+		"""HRMS 16: a later Holiday List Assignment replaces the list from its start date."""
+		if not frappe.get_hooks("employee_holiday_list"):
+			self.skipTest("Holiday List Assignment starts with HRMS 16")
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		employee = make_employee("hla_workday@test.local", company="_Test Company")
+		for year, holiday in ((2031, "2031-05-01"), (2032, "2032-01-06")):
+			name = f"HR Addon HLA {year}"
+			if not frappe.db.exists("Holiday List", name):
+				frappe.get_doc(
+					{
+						"doctype": "Holiday List",
+						"holiday_list_name": name,
+						"from_date": f"{year}-01-01",
+						"to_date": f"{year}-12-31",
+						"holidays": [{"holiday_date": holiday, "description": "Test"}],
+					}
+				).insert()
+			frappe.get_doc(
+				{
+					"doctype": "Holiday List Assignment",
+					"applicable_for": "Employee",
+					"assigned_to": employee,
+					"holiday_list": name,
+					"from_date": f"{year}-01-01",
+				}
+			).submit()
+
+		with patch("hr_addon.hr_addon.doctype.workday.workday.frappe.msgprint"):
+			self.assertTrue(date_is_in_holiday_list(employee, "2031-05-01"))
+			self.assertTrue(date_is_in_holiday_list(employee, "2032-01-06"))
+			# 1 May is a holiday of the 2031 list only
+			self.assertFalse(date_is_in_holiday_list(employee, "2032-05-01"))
+
+
+def _bare_workday(**fields):
+	wd = Workday.__new__(Workday)
+	wd.employee_checkins = []
+	for name, value in fields.items():
+		setattr(wd, name, value)
+	return wd
+
+
+class TestLeaveKeepsWorkedHours(FrappeTestCase):
+	@patch.object(Workday, "_approved_leave", return_value=[frappe._dict(part=1.0)])
+	def test_full_day_leave_keeps_punches_as_hours_above_zero(self, _leave):
+		wd = _bare_workday(
+			target_hours=8, actual_working_hours=8, hours_worked=8, expected_break_hours=0.5
+		)
+		wd.employee_checkins = [frappe._dict(employee_checkin="CHK-1")]
+		wd.set_status_for_leave_application()
+		self.assertEqual(wd.status, "On Leave")
+		self.assertEqual(wd.target_hours, 0)
+		self.assertEqual(wd.actual_working_hours, 8)
+		self.assertEqual(wd.hours_worked, 8)
+
+	@patch.object(Workday, "_approved_leave", return_value=[frappe._dict(part=1.0)])
+	def test_full_day_leave_without_punches_has_no_hours(self, _leave):
+		wd = _bare_workday(target_hours=8, actual_working_hours=0, hours_worked=0)
+		wd.set_status_for_leave_application()
+		self.assertEqual((wd.status, wd.target_hours, wd.actual_working_hours), ("On Leave", 0, 0))
+
+	@patch("hr_addon.hr_addon.doctype.workday.workday.is_half_day_holiday")
+	@patch.object(Workday, "_approved_leave")
+	def test_half_days_of_leave(self, leave, half_day_holiday):
+		"""Two halves are a full day. On 24 December one half already takes all of the hours."""
+		for halves, short_day, status, target in (
+			(1, False, "Half Day", 4),
+			(2, False, "On Leave", 0),
+			(1, True, "Half Day", 0),
+		):
+			leave.return_value = [frappe._dict(part=0.5)] * halves
+			half_day_holiday.return_value = short_day
+			wd = _bare_workday(
+				log_date="2026-12-24",
+				target_hours=8, actual_working_hours=0, hours_worked=0, expected_break_hours=0.5
+			)
+			wd.set_status_for_leave_application()
+			self.assertEqual((wd.status, wd.target_hours), (status, target))
+
+
+class TestHalfDayWithoutCheckins(FrappeTestCase):
+	@patch("hr_addon.hr_addon.doctype.workday.workday.approved_leave_on")
+	def test_half_home_office_without_checkins_asks_for_them(self, leave):
+		for rows, status in (([], "Absent"), ([frappe._dict(name="LA-1", part=0.5)], "Half Day")):
+			leave.return_value = rows
+			wd = _bare_workday(status="Half Day", employee="EMP", log_date="2026-06-02")
+			with patch.object(Workday, "_active_leave_includes_holiday", return_value=True):
+				wd.update_status()
+			self.assertEqual(wd.status, status)
 
 
 class TestWorkdayHolidayLeaveOverride(FrappeTestCase):
@@ -754,6 +868,43 @@ class TestWorkdayHolidayLeaveOverride(FrappeTestCase):
 		self.assertEqual(wd.status, "Not Workday")
 		mock_apply.assert_called_once()
 		mock_cancel.assert_called_once()
+
+	# _should_revert_leave_to_not_workday: Half Day without approved leave keeps its hours.
+	@patch.object(Workday, "_get_submitted_leave_application_name", return_value=None)
+	def test_should_not_revert_without_submitted_leave_application(self, _mock_leave):
+		wd = Workday(
+			{
+				"doctype": "Workday",
+				"employee": "HR-EMP-00001",
+				"log_date": "2026-06-06",
+				"company": "_Test Company",
+				"status": "Half Day",
+			}
+		)
+		self.assertFalse(wd._should_revert_leave_to_not_workday(1))
+
+	# update_status: zero-hour weekday without checkins becomes Not Workday, not Absent.
+	@patch(
+		"hr_addon.hr_addon.doctype.workday.workday.is_non_working_day_for_employee",
+		return_value=True,
+	)
+	@patch(
+		"hr_addon.hr_addon.doctype.workday.workday.frappe.db.get_single_value",
+		return_value=1,
+	)
+	def test_update_status_marks_zero_hour_day_as_not_workday(
+		self, _mock_setting, _mock_non_working
+	):
+		wd = Workday(
+			{
+				"doctype": "Workday",
+				"employee": "HR-EMP-00001",
+				"log_date": "2026-06-06",
+				"company": "_Test Company",
+			}
+		)
+		wd.update_status()
+		self.assertEqual(wd.status, "Not Workday")
 
 	@patch("hr_addon.hr_addon.doctype.workday.workday._create_new_attendance")
 	@patch("hr_addon.hr_addon.doctype.workday.workday._get_submitted_attendance_for_workday", return_value=None)
@@ -869,7 +1020,7 @@ class TestGenerateWorkdaysForPast7DaysNow(FrappeTestCase):
 
 		mock_get_doc.side_effect = get_doc_side_effect
 		generate_workdays_for_past_7_days_now()
-		self.assertEqual(log_doc.status, "Failed")
+		self.assertEqual(log_doc.status, "Completed")
 		self.assertEqual(log_doc.total_employees, 0)
 
 
@@ -934,22 +1085,25 @@ class TestIsLeaveTypeOtDeduct(FrappeTestCase):
 
 class TestGetSubmittedLeaveApplication(FrappeTestCase):
 	# get_submitted_leave_application: returns None when no submitted leave exists.
-	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.db.exists", return_value=None)
-	def test_get_submitted_leave_application_none(self, _mock_exists):
+	@patch("hr_addon.hr_addon.doctype.workday.workday.approved_leave_on", return_value=[])
+	def test_get_submitted_leave_application_none(self, _leave):
 		self.assertIsNone(get_submitted_leave_application("HR-EMP-00001", "2026-06-02"))
 
 	# get_submitted_leave_application: returns approved leave application details.
 	@patch(
-		"hr_addon.hr_addon.doctype.workday.workday.frappe.db.get_value",
-		side_effect=["Approved", "Casual Leave"],
+		"hr_addon.hr_addon.doctype.workday.workday.is_leave_type_ot_deduct",
+		side_effect=lambda leave_type: leave_type == "Overtime Leave",
 	)
-	@patch("hr_addon.hr_addon.doctype.workday.workday.frappe.db.exists", return_value="LA-00001")
-	def test_get_submitted_leave_application_returns_approved_leave(
-		self, _mock_exists, _mock_get_value
-	):
-		result = get_submitted_leave_application("HR-EMP-00001", "2026-06-02")
-		self.assertEqual(result.name, "LA-00001")
-		self.assertEqual(result.leave_type, "Casual Leave")
+	@patch("hr_addon.hr_addon.doctype.workday.workday.approved_leave_on")
+	def test_get_submitted_leave_application_prefers_overtime_leave(self, leave, _deducts):
+		casual = frappe._dict(name="LA-1", leave_type="Casual Leave", part=0.5)
+		overtime = frappe._dict(name="LA-2", leave_type="Overtime Leave", part=0.5)
+		leave.return_value = [casual]
+		self.assertEqual(get_submitted_leave_application("EMP", "2026-06-02").name, "LA-1")
+		self.assertIsNone(get_submitted_leave_application("EMP", "2026-06-02", require_ot_deduct=True))
+		leave.return_value = [casual, overtime]
+		result = get_submitted_leave_application("EMP", "2026-06-02")
+		self.assertEqual((result.name, result.part), ("LA-2", 0.5))
 
 
 class TestGetSubmittedAttendanceForWorkday(FrappeTestCase):

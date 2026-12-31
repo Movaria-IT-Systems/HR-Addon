@@ -6,6 +6,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 from frappe.utils import now
+from hr_addon.hr_addon.transactions import commit_unless_in_hook
 
 class OvertimeLedgerEntry(Document):
 	def cancel(self):
@@ -45,7 +46,7 @@ class OvertimeLedgerEntry(Document):
 				)
 		
 		# Commit changes to database
-		frappe.db.commit()
+		commit_unless_in_hook()
 		
 		# Show success message
 		frappe.msgprint(
@@ -172,7 +173,7 @@ class OvertimeLedgerEntry(Document):
 	
 	def repost_future_entries(self):
 		"""Trigger recalculation for all entries after this one. Respects Overtime Hours Frozen Upto (repost only after that date)."""
-		from hr_addon.events.overtime_ledger import update_entries_after
+		from hr_addon.events.overtime_ledger import rebuild_overtime_chain
 		from frappe.utils import add_days, getdate
 
 		if not self.posting_datetime:
@@ -190,7 +191,7 @@ class OvertimeLedgerEntry(Document):
 				effective_time = "00:00:00"
 
 		frappe.enqueue(
-			update_entries_after,
+			rebuild_overtime_chain,
 			employee=self.employee,
 			posting_date=effective_date,
 			posting_time=effective_time,
@@ -266,7 +267,7 @@ def set_ole_as_cancel(voucher_type, voucher_no):
 	
 	frappe.logger().debug(f"set_ole_as_cancel: Updated {result} rows")
 	
-	frappe.db.commit()
+	commit_unless_in_hook()
 	
 	# Note: We do NOT trigger reposting here
 	# The reversal entry will be created separately and will maintain the balance chain
