@@ -305,7 +305,7 @@
   },
   {
    "default": "0",
-   "description": "Off: nobody can ask to have overtime paid out. A new Overtime Payout or Overtime Slip is refused, and so is a Leave Encashment of leave that was given for overtime. HR Manager and System Manager can still enter one on the desk, for example to correct hours. Documents that exist stay as they are.",
+   "description": "Off: nobody can ask to have overtime paid out. A new Overtime Payout or Overtime Slip is refused, and so is a Leave Encashment of leave that was given for overtime. HR Manager and System Manager can still enter what their rights allow. An Overtime Payout, for example to correct hours, needs a System Manager. Documents that exist stay as they are.",
    "fieldname": "allow_overtime_payout",
    "fieldtype": "Check",
    "label": "Allow Overtime Payout"
