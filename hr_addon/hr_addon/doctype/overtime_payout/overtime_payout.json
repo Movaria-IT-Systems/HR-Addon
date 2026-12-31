@@ -97,9 +97,11 @@
    "search_index": 1
   },
   {
+   "default": "HR-OTP-.YYYY.-",
    "fieldname": "naming_series",
    "fieldtype": "Select",
-   "label": "Naming Series"
+   "label": "Naming Series",
+   "options": "HR-OTP-.YYYY.-"
   },
   {
    "fieldname": "column_break_m39x",
@@ -127,7 +129,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-05-21 15:58:31.447124",
+ "modified": "2026-12-31 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "HR Addon",
  "name": "Overtime Payout",

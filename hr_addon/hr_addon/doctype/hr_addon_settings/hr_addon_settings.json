@@ -45,6 +45,10 @@
   "overtime_frozen",
   "select_employees",
   "repost_all_oles",
+  "overtime_requests_section",
+  "allow_time_off_for_overtime",
+  "overtime_requests_column_break",
+  "allow_overtime_payout",
   "outlook_tab",
   "outlook_section",
   "outlook_enabled",
@@ -283,6 +287,30 @@
    "label": "Enable Overtime Ledger Feature"
   },
   {
+   "description": "What employees may ask for in return for overtime. Both are off until the company wants them. The overtime ledger and the balance do not depend on them.",
+   "fieldname": "overtime_requests_section",
+   "fieldtype": "Section Break",
+   "label": "Requests for Overtime"
+  },
+  {
+   "default": "0",
+   "description": "Off: the HR app does not offer leave that is taken for overtime, and a new request for it is refused. This covers every Leave Type with Is Deducted From Overtime Ledger or Is Compensatory, and the Compensatory Leave Request. HR Manager and System Manager can still enter one on the desk. Requests that exist stay as they are.",
+   "fieldname": "allow_time_off_for_overtime",
+   "fieldtype": "Check",
+   "label": "Allow Time Off for Overtime"
+  },
+  {
+   "fieldname": "overtime_requests_column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Off: nobody can ask to have overtime paid out. A new Overtime Payout or Overtime Slip is refused, and so is a Leave Encashment of leave that was given for overtime. HR Manager and System Manager can still enter what their rights allow. An Overtime Payout, for example to correct hours, needs a System Manager. Documents that exist stay as they are.",
+   "fieldname": "allow_overtime_payout",
+   "fieldtype": "Check",
+   "label": "Allow Overtime Payout"
+  },
+  {
    "fieldname": "checkins_tab",
    "fieldtype": "Tab Break",
    "label": "Check-ins"
@@ -433,7 +461,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 16:00:00.000000",
+ "modified": "2026-12-31 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "HR Addon",
  "name": "HR Addon Settings",
